@@ -104,7 +104,9 @@ def _enabled_dir():
         return d
     main = sys.modules.get("__main__")
     name = getattr(getattr(main, "__spec__", None), "name", "") or ""
-    if name in ("arena_bot.simple_ui", "arena_bot.app"):
+    # On by default for the app itself: ``python -m arena_bot.simple_ui`` / ``arena_bot.app``, and the
+    # packaged entry point (the macOS bundle and the PyInstaller builds), which sets ARENA_BOT_APP.
+    if name in ("arena_bot.simple_ui", "arena_bot.app") or getattr(main, "ARENA_BOT_APP", False) is True:
         from .platform.paths import log_dir
         return os.path.join(str(log_dir()), "rec")
     return None

@@ -161,3 +161,28 @@ class MacInterfaceTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecorderDefaultTest(unittest.TestCase):
+    """The decision recorder is on by default in the app, including the packaged entry point."""
+
+    def _enabled(self, main, **env):
+        import types
+        from arena_bot import decision_rec
+        module = types.ModuleType("__main__")
+        for k, v in main.items():
+            setattr(module, k, v)
+        clean = {k: v for k, v in os.environ.items() if k not in ("ARENA_REC", "ARENA_REC_DIR")}
+        clean.update(env)
+        with mock.patch.dict(sys.modules, {"__main__": module}), mock.patch.dict(os.environ, clean, clear=True):
+            return decision_rec._enabled_dir()
+
+    def test_packaged_entry_records_to_the_log_dir(self):
+        self.assertEqual(self._enabled({"ARENA_BOT_APP": True}), os.path.join(str(paths.log_dir()), "rec"))
+
+    def test_rec_0_turns_it_off(self):
+        self.assertIsNone(self._enabled({"ARENA_BOT_APP": True}, ARENA_REC="0"))
+
+    def test_other_programs_do_not_record(self):
+        self.assertIsNone(self._enabled({}))
+        self.assertIsNone(self._enabled({"ARENA_BOT_APP": "yes"}))

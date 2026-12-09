@@ -22,6 +22,8 @@ from pathlib import Path
 # <bundle>/Contents/Resources/app in the .app; the unpacked bundle directory in a PyInstaller build
 HERE = Path(getattr(sys, '_MEIPASS', None) or Path(__file__).resolve().parent)
 APP_NAME = 'Arena Bot'
+# Read by arena_bot.decision_rec: the decision recorder is on by default in the app (ARENA_REC=0 turns it off).
+ARENA_BOT_APP = True
 
 # Modules each platform needs (import failures fail the self-check), and optional ones (reported only).
 REQUIRED = ('numpy', 'cv2', 'PIL', 'PySide6', 'PySide6.QtCore', 'PySide6.QtGui', 'PySide6.QtWidgets')
@@ -162,6 +164,7 @@ def main() -> int:
         print(f'{APP_NAME} {_version()}', file=out)
         return 0
     if '--self-check' in args:
+        os.environ['ARENA_REC'] = '0'          # importing the UI must not start a recorder here
         out = _out()
         try:
             return _self_check(out)
