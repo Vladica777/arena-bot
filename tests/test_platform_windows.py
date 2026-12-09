@@ -346,6 +346,7 @@ class WindowsCaptureTest(unittest.TestCase):
         self.assertEqual(io.displays(), [Rect(0, 0, 1920, 1080), Rect(1920, 0, 2560, 1440)])
         self.assertEqual(io.display_scale((10, 10, 100, 100)), 1.0)
         self.assertEqual(io.display_scale((1920, 0, 100, 100)), 1.5)
+        self.assertEqual(io.css_scale((1920, 0, 100, 100)), 1.5)          # restart-scan margins follow it
 
     def test_capture_points_and_native(self):
         io, api, g = make()

@@ -97,6 +97,19 @@ class RestartGate:
         self.target=None;self.hits=0;self.absences=0
 
 
+def css_scale(io,roi=None):
+    """Desktop units per CSS pixel of the game page around ``roi``: 1.0 on macOS (points), the display's DPI
+    scale on backends that work in physical pixels (``io.css_scale``)."""
+    fn=getattr(io,'css_scale',None)
+    if not callable(fn):
+        return 1.0
+    try:
+        k=float(fn(roi))
+    except Exception:
+        return 1.0
+    return k if 0.5<=k<=4.0 else 1.0
+
+
 def logical_target(button,frame_shape,bounds):
     """Convert frame pixel coordinates to global Quartz logical points."""
     h,w=frame_shape[:2];x,y,bw,bh=bounds
@@ -122,12 +135,16 @@ class RestartAutomation:
         displays=getattr(io,'displays',lambda:[])()
         # Restrict the quick scan to the known game area. Full-screen fallback
         # additionally requires the game-over heading near the button.
+        # The margins are CSS pixels of the page (macOS points); backends whose desktop units are physical
+        # pixels (Windows, X11) scale them by the display's DPI scale.
+        k=css_scale(io,roi)
+        mx,mt,mb=round(20*k),round(35*k),round(70*k)
         candidates=[]
         for display in displays:
             dx,dy,dw,dh=map(round,(display.x,display.y,display.width,display.height))
             rx,ry,rw,rh=roi
-            x=max(dx,rx-20);y=max(dy,ry-35)
-            x1=min(dx+dw,rx+rw+20);y1=min(dy+dh,ry+rh+70)
+            x=max(dx,rx-mx);y=max(dy,ry-mt)
+            x1=min(dx+dw,rx+rw+mx);y1=min(dy+dh,ry+rh+mb)
             if x1>x and y1>y:
                 bounds=(x,y,x1-x,y1-y)
                 frame=io.capture(bounds,native=True)

@@ -266,6 +266,11 @@ class GuardedDesktopIO:
         except Exception:
             return 1.0
 
+    def css_scale(self, rect: Any = None) -> float:
+        """Desktop units per CSS pixel of a page shown around ``rect`` (the browser renders at the display's DPI
+        scale, at 100 % page zoom). Layout margins measured in CSS pixels are multiplied by this."""
+        return self.display_scale(rect)
+
     def native_factor(self, rect: Any) -> float:
         """Upscale factor for ``capture(native=True)`` frames of ``rect``: about :attr:`native_dpr` frame
         pixels per CSS pixel, given that the browser renders at the display's DPI scale. 1.0 = no resampling."""

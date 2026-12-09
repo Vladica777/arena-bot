@@ -61,6 +61,29 @@ class IO:
     def click(self,x,y):self.clicks.append((x,y));return self.front and not self.escape
 
 
+class ScaledIO(IO):
+    def __init__(self,scale):super().__init__();self.scale=scale;self.bounds=[]
+    def displays(self):return [Rect(0,0,3000,2000)]
+    def css_scale(self,roi=None):return self.scale
+    def capture(self,bounds,native=False):self.bounds.append(bounds);return super().capture(bounds,native)
+
+
+class ScanMarginTests(unittest.TestCase):
+    def scan(self,io):
+        a=RestartAutomation(detector=lambda frame,**kw:None,poll_seconds=.3)
+        a._find(io,(1000,800,600,400),now=0)
+        return io.bounds[0]
+
+    def test_margins_in_css_pixels(self):
+        self.assertEqual(self.scan(ScaledIO(1.0)),(980,765,640,505))
+        self.assertEqual(self.scan(ScaledIO(2.0)),(960,730,680,610))
+
+    def test_without_css_scale_margins_are_unchanged(self):
+        from arena_bot.restart import css_scale
+        self.assertEqual(css_scale(IO()),1.0)
+        self.assertEqual(css_scale(NS(css_scale=lambda roi:9.0)),1.0)       # implausible: ignored
+
+
 class AutomationTests(unittest.TestCase):
     def bot(self):return NS(state=None,recovering=True,invalidate_view=Mock(),new_round=Mock(),
                             request_fresh_plan=Mock())
