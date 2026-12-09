@@ -45,6 +45,8 @@ FRAME_KEYS = {
     "cand": "planner candidates [dir, score, note]", "pms": "planner ms", "d": "decided direction",
     "dr": "controller reason", "k": "key sent", "kt": "key time", "dly": "input delay ms",
     "per": "tick period ms", "tk": "ms per cell (timing)", "hz": "forecast horizon cells", "cms": "controller ms",
+    "it": "item target chosen by the planner [cell, kind] (v3)",
+    "lat": "learned key-to-snapshot latency ms (v2)", "slk": "send slack ms before the landing snapshot (v2)",
     "rs": "recogniser reason when not plain ok", "cf": "recognition confidence when < 1",
 }
 
@@ -194,8 +196,32 @@ class FlowRecorder:
                 if tk:
                     r["tk"] = round(tk, 1)
                 r["hz"] = tm.horizon
+                snap = getattr(tm, "snapshot", None)
+                if snap is not None:
+                    r["lat"] = round(tm.latency_ms, 1)
+                    if tm.last_slack_ms is not None:
+                        r["slk"] = round(tm.last_slack_ms, 1)
+                    for row in tm.new_landings:
+                        rec.event("turn_landing", **row)
+                    tm.new_landings.clear()
+                    tc = tm.tick_changes
+                    if tc != getattr(self, "_tick_changes", 0):
+                        self._tick_changes = tc
+                        rec.event("tick_change", tick_ms=round(tm.tick_ms or 0.0, 1), n=tc)
+                    if rec.ticks % 40 == 1:
+                        rec.event("timing", **snap())
             except Exception:
                 pass
+        it = getattr(ctl, "flow_item_tracker", None)
+        if it is not None and it.new_events:
+            for e in it.new_events:
+                e = dict(e)
+                rec.event(e.pop("ev"), **e)
+            it.new_events.clear()
+        tg = getattr(ctl, "flow_item_target", None)
+        if tg is not None:
+            r["it"] = [list(tg[0]), tg[1]]
+            ctl.flow_item_target = None
         if getattr(ctl, "period", None):
             r["per"] = round(ctl.period * 1000, 1)
         rec.pending = r

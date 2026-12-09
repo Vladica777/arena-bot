@@ -121,6 +121,7 @@ class IQOSFlowConfig:
     food_off_grid: float = 0.3              # food must sit within this of a cell centre
     snap_tolerance: float = 0.8             # max distance segment -> snapped cell
     max_food: int = 1
+    classify_items: bool = True             # v3: recognise items; stray rings/cyan become obstacles
     unknown_min_area: float = 0.06          # coloured non-cyan blob size that counts
     overlay_area: float = 2.5               # unknown blob bigger than this = overlay -> fail
     max_work_pitch: float | None = None     # e.g. 32: block-average bigger captures (faster, coarser angles)
@@ -212,6 +213,7 @@ class FlowDetection:
     progress: float = 0.0      # head offset from its cell centre along the direction, in cells
     unknown_boxes: tuple[tuple[int, int, int, int], ...] = ()   # image px, exclusive ends
     cyan_excess: float = 0.0   # cyan area not explained by head + rings, in pitch^2
+    items: tuple = ()          # ((cell, kind), ...) recognised bonus items / barriers (see flow_items)
 
 
 class FlowError(Exception):
@@ -541,6 +543,30 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
         raise FlowError("overlay_or_unknown_large", FlowDetection(
             roi, (grid.px, grid.py), None, (), tuple(unknown), unknown_boxes=tuple(unknown_boxes)))
 
+    # ---- items: classify every unknown blob by its cell; teal items (helmet, scissors) are masked out of
+    # the cyan layer so they are never mistaken for the head or body rings.
+    items: list = []
+    if cfg.classify_items and unknown:
+        from .flow_items import classify_patch
+        for sp in unknown:
+            cu, cv = int(round(sp.u)), int(round(sp.v))
+            if not (0 <= cu < (cfg.cols or 0) and 0 <= cv < (cfg.rows or 0)):
+                continue
+            px0, py0 = grid.to_px(cu - 0.5, cv - 0.5)
+            px1, py1 = grid.to_px(cu + 0.5, cv + 0.5)
+            fx0, fy0 = max(0, int(round(px0))), max(0, int(round(py0)))
+            fx1, fy1 = min(rgb.shape[1], int(round(px1))), min(rgb.shape[0], int(round(py1)))
+            if fx1 - fx0 < 3 or fy1 - fy0 < 3:
+                continue
+            kind, _feat = classify_patch(rgb[fy0:fy1, fx0:fx1], cfg.background)
+            if any(c == (cu, cv) for c, _ in items):
+                continue
+            items.append(((cu, cv), kind))
+            if kind in ("shield", "shrink"):
+                sx0, sy0 = max(0, fx0 // f - cx0), max(0, fy0 // f - cy0)
+                sx1, sy1 = max(0, -(-fx1 // f) - cx0), max(0, -(-fy1 // f) - cy0)
+                cyan[sy0:sy1, sx0:sx1] = False
+
     # ---- rings via enclosed holes ------------------------------------------------------
     solid = (dilate(cyan, 1) & fg) | cyan
     lab_bg, n_bg, bg_boxes = label_components(~solid & inside, 4, boxes=True)
@@ -603,7 +629,7 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
     explained = len(heads) * cfg.head_sprite_area + len(rings) * cfg.ring_sprite_area
     det = FlowDetection(roi, (grid.px, grid.py), heads[0] if len(heads) == 1 else None,
                         tuple(rings), tuple(unknown), unknown_boxes=tuple(unknown_boxes),
-                        cyan_excess=cyan_area - explained)
+                        cyan_excess=cyan_area - explained, items=tuple(items))
     if big_blob:
         raise FlowError("unknown_cyan_blob", det)
     if not heads:
@@ -611,9 +637,36 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
     if len(heads) > 1:
         raise FlowError(f"ambiguous_head:{len(heads)}", det)
     if cyan_area - explained > cfg.max_cyan_excess:
-        # cyan pixels no head/ring accounts for (hidden hole, new segment under the head, ...)
-        raise FlowError(f"unexplained_sprite:{cyan_area - explained:.2f}", det)
+        # cyan pixels no head/ring accounts for (hidden hole, new segment under the head, ...). A separate
+        # cyan blob well away from every snake sprite is an unrecognised item: keep the board, block its cell.
+        extra = _far_cyan_cells(cyan, heads + rings, sprite, pitch, cfg) if cfg.classify_items else None
+        if not extra:
+            raise FlowError(f"unexplained_sprite:{cyan_area - explained:.2f}", det)
+        det = replace(det, items=tuple(det.items) + tuple((c, "unknown") for c in extra
+                                                          if all(c != ic for ic, _ in det.items)))
     return det
+
+
+def _far_cyan_cells(cyan: np.ndarray, sprites: list, sprite, pitch: float, cfg: IQOSFlowConfig):
+    """Cells of cyan blobs whose every pixel is > 0.75 cell from all head/ring centres, else None."""
+    lab, n, boxes = label_components(cyan, 8, boxes=True)
+    cells = []
+    unexplained = 0.0
+    for i, (bx0, by0, bx1, by1, area) in enumerate(boxes, start=1):
+        if area < 0.05 * pitch * pitch:
+            continue
+        ys, xs = np.nonzero(lab[by0:by1, bx0:bx1] == i)
+        sp = sprite("unknown", float(xs.mean()) + bx0 + 0.5, float(ys.mean()) + by0 + 0.5, area)
+        near = min((math.hypot(sp.u - o.u, sp.v - o.v) for o in sprites), default=9.0)
+        if near < 0.75:
+            continue
+        if area > 1.5 * pitch * pitch:
+            return None
+        cu, cv = int(round(sp.u)), int(round(sp.v))
+        if 0 <= cu < (cfg.cols or 0) and 0 <= cv < (cfg.rows or 0):
+            cells.append((cu, cv))
+            unexplained += area / (pitch * pitch)
+    return cells or None
 
 
 # --------------------------------------------------------------------------- snake assembly
@@ -777,18 +830,34 @@ def assemble(det: FlowDetection, cfg: IQOSFlowConfig,
     # leftover rings must be food: upright and centred on a cell
     food_sprites: list[Sprite] = []
     food_cells: list[Cell] = []
+    stray: set[Cell] = set()      # v3: rings that are neither snake nor clean food -> obstacles
+    degrade = cfg.classify_items
     for rg in leftover + not_body:
         fc = _cell(rg)
+        bad = None
         if not _is_upright(rg, cfg):
-            raise FlowError("orphan_body_ring", det)
-        if math.hypot(rg.u - fc[0], rg.v - fc[1]) > cfg.food_off_grid:
-            raise FlowError("food_off_grid", det)
-        if not (0 <= fc[0] < cols and 0 <= fc[1] < rows) or fc in used or fc in food_cells:
-            raise FlowError("food_conflict", det)
+            bad = "orphan_body_ring"
+        elif math.hypot(rg.u - fc[0], rg.v - fc[1]) > cfg.food_off_grid:
+            bad = "food_off_grid"
+        elif not (0 <= fc[0] < cols and 0 <= fc[1] < rows) or fc in used or fc in food_cells:
+            bad = "food_conflict"
+        if bad is not None:
+            if not degrade:
+                raise FlowError(bad, det)
+            if 0 <= fc[0] < cols and 0 <= fc[1] < rows and fc not in used:
+                stray.add(fc)
+            continue
         food_sprites.append(rg)
         food_cells.append(fc)
     if len(food_cells) > cfg.max_food:
-        raise FlowError(f"too_many_food:{len(food_cells)}", det)
+        if not degrade:
+            raise FlowError(f"too_many_food:{len(food_cells)}", det)
+        order = sorted(range(len(food_cells)), key=lambda i: (
+            0 if food_cells[i] in hint else 1, _offset(food_sprites[i])))
+        keep = set(order[:cfg.max_food])
+        stray |= {food_cells[i] for i in range(len(food_cells)) if i not in keep}
+        food_sprites = [food_sprites[i] for i in sorted(keep)]
+        food_cells = [food_cells[i] for i in sorted(keep)]
 
     # unknown sprites -> obstacle cells covering their bounding boxes
     obstacles: set[Cell] = set()
@@ -799,8 +868,14 @@ def assemble(det: FlowDetection, cfg: IQOSFlowConfig,
             for cv in range(int(round(min(v0, v1))), int(round(max(v0, v1))) + 1):
                 if 0 <= cu < cols and 0 <= cv < rows:
                     obstacles.add((cu, cv))
+    for c, _kind in det.items:
+        if 0 <= c[0] < cols and 0 <= c[1] < rows:
+            obstacles.add(c)
+    obstacles |= stray
     if obstacles & used:
-        raise FlowError("unknown_overlaps_snake", det)
+        if not degrade:
+            raise FlowError("unknown_overlaps_snake", det)
+        obstacles -= used
     food_cells = [c for c in food_cells if c not in obstacles]
 
     # direction: head triangle, else the shared ring rotation, else neck -> head

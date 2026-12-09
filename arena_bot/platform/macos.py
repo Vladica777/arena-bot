@@ -842,8 +842,33 @@ class DesktopIO:
         else:
             q.CGEventPost(self._const("kCGHIDEventTap"), event)
 
-    def tap(self, direction: Direction) -> bool:
+    MAX_KEY_HOLD = 0.25   # seconds; longer holds are clamped
+
+    def _release_key_locked(self, keycode: int) -> None:
+        dest = self._held.pop(keycode)
+        self._post_key(keycode, False, dest)
+
+    def _timed_release(self, keycode: int, token: object) -> None:
+        """Key-up for a held tap, unless a newer press of the key or release_all() got there first."""
+        with self._lock:
+            if self._hold_tokens.get(keycode) is not token or keycode not in self._held:
+                return
+            self._hold_tokens.pop(keycode, None)
+            try:
+                self._release_key_locked(keycode)
+            except Exception:
+                pass
+
+    def tap(self, direction: Direction, hold: float = 0.0) -> bool:
         """Press and release one arrow key in the target app.
+
+        ``hold`` (seconds, default 0) keeps the key down that long before the
+        key-up, without blocking: a timer posts the key-up. Games that poll the
+        key state once per animation frame (IQOS Flow reads ``key.isDown`` in
+        its update loop) never see a key whose down and up arrive between two
+        frames, so Snake taps hold the key for a few frames. Any other arrow key
+        still held from an earlier tap is released first: the game checks the
+        keys in a fixed order, so a held key would mask the new one.
 
         Returns False (and sends nothing) when the target is not frontmost or
         the emergency stop is active. Raises :class:`NativePermissionError`
@@ -851,6 +876,9 @@ class DesktopIO:
         """
         direction = Direction(direction)
         keycode = ARROW_KEYCODES[direction]
+        hold = min(self.MAX_KEY_HOLD, max(0.0, float(hold or 0.0)))
+        if not hasattr(self, "_hold_tokens"):
+            self._hold_tokens: dict[int, object] = {}
         with self._lock:
             if self.emergency_pressed():
                 return False
@@ -865,8 +893,21 @@ class DesktopIO:
             if pid is None:
                 return False
             dest = pid if self.post_mode == "pid" else None
+            for other in [k for k in self._hold_tokens if k in self._held]:
+                self._hold_tokens.pop(other, None)
+                try:
+                    self._release_key_locked(other)
+                except Exception:
+                    pass
             self._post_key(keycode, True, dest)
             self._held[keycode] = dest
+            if hold > 0.0:
+                token = object()
+                self._hold_tokens[keycode] = token
+                timer = threading.Timer(hold, self._timed_release, (keycode, token))
+                timer.daemon = True
+                timer.start()
+                return True
             # If the key-up raises, the key stays in _held so release_all() retries it.
             self._post_key(keycode, False, dest)
             self._held.pop(keycode, None)
@@ -1048,6 +1089,7 @@ class DesktopIO:
         with self._lock:
             self._release_mouse()
             held, self._held = dict(self._held), {}
+            getattr(self, "_hold_tokens", {}).clear()
             if not held:
                 return
             front: int | None = None

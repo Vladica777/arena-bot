@@ -150,6 +150,12 @@ class ContinuousController:
         Preserve the latency seed, while learning the new level's speed afresh.
         """
         delay=self.timing.delay_ms if self.timing is not None else None
+        flush=getattr(self.timing,'flush',None)     # Snake v2: persist the learned timing of the round
+        if flush is not None:
+            try:
+                flush()
+            except Exception:
+                pass
         self.active=self.factory()
         if delay is not None and self.active.timing is not None:
             self.active.timing.initial_delay_ms=delay

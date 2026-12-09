@@ -92,7 +92,10 @@ class Controller:
             except Exception:
                 self.flow_planner=None
         if input_delay_ms is not None:
-            if kind=="flow":
+            if kind=="flow" and self.FLOW_TIMING=='v2':
+                from .flow_timing import FlowTiming
+                self.timing=FlowTiming(initial_delay_ms=input_delay_ms)
+            elif kind=="flow":
                 from .timing import InputTiming
                 self.timing=InputTiming(initial_delay_ms=input_delay_ms)
             else:
@@ -171,6 +174,14 @@ class Controller:
         plan_b,self._bend_plan=self._bend_plan,None
         plan_ps,self._presend_plan=self._presend_plan,None
         plan_ch,self._chain_plan=getattr(self,'_chain_plan',None),None
+        if self._flow_v2() and self.state is not None:
+            ch,self._flow_chain=getattr(self,'_flow_chain',None),None
+            planned,self._flow_planned=getattr(self,'_flow_planned',None),None
+            if ch is not None and ch[0] is direction and self.timing.pending:
+                self.timing.chain_sent(direction,now,planned=ch[1])
+            else:
+                self.timing.command_sent(direction,self.state,now,planned=planned)
+            return
         if self.timing is not None and self.state is not None:
             if (plan_ch is not None and plan_ch['dir'] is direction and getattr(self.timing,'pending',False)
                     and getattr(self.timing,'chain_sent',None)):
@@ -578,7 +589,11 @@ class Controller:
             self._plan_landing=None
         if maze:
             self._speed_sync(now)
-        if self.timing is not None:
+        flow_v2=self._flow_v2()
+        if flow_v2:
+            self.timing.set_board(state.width,state.height,self._flow_level())
+            self.timing.observe(state,now,progress=self._flow_progress())
+        elif self.timing is not None:
             self.timing.observe(state,now)
         if maze:
             self._learn_tick(state)
@@ -593,8 +608,14 @@ class Controller:
             recovery=self._maze_timeout(state,now,changed)
             if recovery is not None:
                 return recovery
+        elif flow_v2 and self.timing.timed_out(now):
+            # The snake keeps moving: stopping input here is what drove it into walls in v1.
+            self.timing.note_lost()
+            self.flow_lost_turns=getattr(self,'flow_lost_turns',0)+1
         elif self.timing is not None and self.timing.timed_out(now):
             return Decision(None,"Turn was not acknowledged; input stopped",stop=True)
+        if flow_v2:
+            return self._flow_v2_decide(state,now,changed)
         if not changed:
             if maze:
                 return self._maze_parked(state,now)
@@ -702,6 +723,109 @@ class Controller:
         return self._issue(plan,note+plan.reason,True)
 
     FLOW_PLANNER='v1'
+    # Snake timing: 'v2' = arena_bot.flow_timing.FlowTiming (learned tick/latency, phase-based lead,
+    # turn chaining, no input stop on a lost turn); 'v1' = timing.InputTiming as in Snake v1.
+    FLOW_TIMING='v2'
+    FLOW_CHAIN=True
+
+    FLOW_ITEMS=True          # v3: item recognition feeds the planner (targets, wrap, speed/freeze timing)
+    FLOW_WALL_MARGIN=True    # v3: send turns earlier when going straight past the turn cell is fatal
+
+    def _flow_items_update(self,state,now):
+        """Items seen this frame (cell -> kind); pickups feed the timing model. {} when disabled."""
+        if not self.FLOW_ITEMS:
+            return {}
+        det=getattr(self.tracker,'last_detection',None)
+        items={tuple(c):k for c,k in (getattr(det,'items',()) or ())}
+        from .flow_items import ItemTracker,EFFECT_S,SPEED_FACTOR
+        it=getattr(self,'flow_item_tracker',None)
+        if it is None:
+            it=self.flow_item_tracker=ItemTracker()
+        for kind in it.update(state,items,now):
+            if kind=='speed':
+                self.timing.expect_speed(SPEED_FACTOR,now,EFFECT_S['speed'])
+            elif kind=='freeze':
+                self.timing.expect_freeze(now,EFFECT_S['freeze'])
+        self.flow_items_seen=items
+        return items
+
+    def _flow_plan_state(self,state,items,now):
+        if not self.FLOW_ITEMS:
+            return state
+        from .flow_items import planning_state
+        return planning_state(state,items,getattr(self,'flow_item_tracker',None),now,wrap_ok=self.FLOW_HELMET_WRAP)
+
+    FLOW_HELMET_WRAP=True
+
+    def _flow_v2(self):
+        return self.kind=='flow' and self.timing is not None and hasattr(self.timing,'prepare')
+
+    def _flow_progress(self):
+        det=getattr(self.tracker,'last_detection',None)
+        try:
+            return float(det.progress) if det is not None else None
+        except Exception:
+            return None
+
+    def _flow_level(self):
+        hint=getattr(self,'flow_hud_hint',None) or {}
+        lv=hint.get('level') if isinstance(hint,dict) else None
+        return lv if isinstance(lv,int) and 0<lv<100 else None
+
+    def _flow_v2_decide(self,state,now,changed):
+        """Snake v2: plan on every frame from the cell where a key sent now lands, time the send."""
+        if not changed and self.last_change is not None and now-self.last_change>self.stale_timeout:
+            return Decision(None,"Board stopped moving; input stopped",stop=True)
+        if changed:
+            if self.last_change is not None:
+                elapsed=now-self.last_change
+                self.period=elapsed if self.period is None else self.period*.75+elapsed*.25
+            self.last_snake,self.last_change=state.snake,now
+        t=self.timing
+        items=self._flow_items_update(state,now)
+        if t.frozen(now):
+            self.last_change=now       # a frozen snake is not a stopped board
+            return Decision(None,'Frozen (snowflake); waiting',changed)
+        state=self._flow_plan_state(state,items,now)
+        if t.pending:
+            if self.FLOW_CHAIN and t.chain_ready(now):
+                fc=t.chain_forecast(state)
+                if fc is not None:
+                    plan=self._choose_flow(fc)
+                    d1=t.pending_direction
+                    # A chained key equal to the heading still drawn on screen is not sent (dispatch rule);
+                    # the turn is planned again after the first one is acknowledged.
+                    if (plan.direction is not None and plan.direction not in (d1,d1.opposite)
+                            and plan.direction!=state.direction):
+                        self.flow_forecast=fc
+                        self._flow_chain=(plan.direction,fc.snake[0])
+                        return self._issue(plan,'Chained turn (queued by the game after the first) · '+plan.reason,changed)
+            return Decision(None,"Waiting for visual turn acknowledgement",changed)
+        h=t.prepare(now)
+        forecast=t.forecast(state)
+        if forecast is None and h>0 and self.FLOW_WALL_MARGIN:
+            # The next cell is fatal straight ahead: a late key is still the only chance; plan the turn
+            # where a key sent now most likely lands rather than sending nothing.
+            t.last_horizon=h-1
+            forecast=t.forecast(state)
+        if forecast is None:
+            return Decision(None,"No safe position inside estimated input-delay horizon",changed,True)
+        self.flow_forecast=forecast
+        plan=self._choose_flow(forecast)
+        if plan.direction is None:
+            return Decision(plan,plan.reason,changed,True)
+        heading=forecast.direction
+        if plan.direction==heading or plan.direction==state.direction:
+            return Decision(None,'Straight · '+plan.reason,changed)
+        wall=False
+        if self.FLOW_WALL_MARGIN:
+            ahead=forecast.neighbor(forecast.snake[0],heading)
+            wall=ahead is None or ahead in forecast.obstacles or ahead in forecast.snake[:-1]
+        if t.should_wait(now,wall_ahead=wall):
+            self.flow_timed_waits=getattr(self,'flow_timed_waits',0)+1
+            return Decision(None,f'Turn timed for {forecast.snake[0]} (slack {t.last_slack_ms:.0f} ms)',changed)
+        self._flow_planned=forecast.snake[0]
+        return self._issue(plan,plan.reason,changed)
     flow_forecast=None          # the (forecast) state the last Flow plan was made from (recorder)
     flow_planner_errors=0
 
@@ -712,10 +836,31 @@ class Controller:
         fp=self.flow_planner
         if fp is not None:
             try:
+                items=getattr(self,'flow_items_seen',None) if self.FLOW_ITEMS else None
+                if items:
+                    plan=self._choose_flow_item(fp,state,items)
+                    if plan is not None:
+                        return plan
                 return fp.choose(state)
             except Exception:
                 self.flow_planner_errors+=1
         return choose_move(state)
+
+    def _choose_flow_item(self,fp,state,items):
+        """Detour to a bonus item when its points per move beat the food and the path is tail-safe."""
+        from dataclasses import replace as _replace
+        from .flow_items import choose_target
+        dist=_bfs_dist(state)
+        tick=(self.timing.tick_ms or 190.0)/1000.0 if self.timing is not None else 0.19
+        tgt=choose_target(state,items,getattr(self,'flow_item_tracker',None),self._now or 0.0,tick,dist.get)
+        if tgt is None:
+            return None
+        cell,kind,value,moves=tgt
+        plan=fp.choose(_replace(state,food=frozenset([cell]),obstacles=frozenset(state.obstacles)-{cell}))
+        if plan.direction is None or getattr(fp,'last_mode',None) not in ('food','ham','ham_shortcut'):
+            return None
+        self.flow_item_target=(cell,kind)
+        return _replace(plan,reason=f'item {kind} at {cell} ({moves} moves, value {value:g}) · '+plan.reason)
 
     def _missed_turn(self,state,prev_obs,now):
         """Decision after the pending key provably missed its planned turn, else None.
@@ -2091,3 +2236,21 @@ class Controller:
 # command_deferred when enabled (product UI or ARENA_REC_DIR; ARENA_REC=0 disables); otherwise a no-op.
 from . import decision_rec as _decision_rec
 _decision_rec.install(Controller)
+
+
+def _bfs_dist(state):
+    """Moves from the head to every reachable cell (body cells block, the tail cell is free)."""
+    from collections import deque
+    blocked=set(state.obstacles)|set(state.snake[:-1])
+    head=state.snake[0]
+    dist={head:0}
+    q=deque([head])
+    while q:
+        c=q.popleft()
+        for d in Direction:
+            n=state.neighbor(c,d)
+            if n is None or n in dist or n in blocked:
+                continue
+            dist[n]=dist[c]+1
+            q.append(n)
+    return dist

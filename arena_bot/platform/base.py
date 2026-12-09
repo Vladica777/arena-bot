@@ -255,7 +255,7 @@ class NativeIO(Protocol):
 
     def capture(self, roi: tuple[int, int, int, int]) -> np.ndarray: ...
     def frontmost(self) -> bool: ...
-    def tap(self, direction: Direction) -> bool: ...
+    def tap(self, direction: Direction, hold: float = 0.0) -> bool: ...
     def click(self, x: float, y: float) -> bool: ...
     def release_all(self) -> None: ...
     def emergency_pressed(self) -> bool: ...
@@ -334,7 +334,9 @@ class DryRunIO:
     def frontmost(self) -> bool:
         return self.is_frontmost
 
-    def tap(self, direction: Direction) -> bool:
+    def tap(self, direction: Direction, hold: float = 0.0) -> bool:
+        """Dry-run tap. ``hold`` > 0 leaves the key down (like the real timer before it fires);
+        the next tap releases it first, and ``holds`` records every hold."""
         direction = Direction(direction)
         if self.emergency_pressed():
             return False
@@ -342,10 +344,22 @@ class DryRunIO:
             raise NativePermissionError(_ACCESSIBILITY_HELP)
         if not self.is_frontmost:
             return False
+        held_by_hold = getattr(self, "_hold_keys", set())
+        for other in sorted(held_by_hold & self._held, key=lambda d: d.value):
+            self.events.append(("up", other))
+            self._held.discard(other)
+        held_by_hold.clear()
         self.events.append(("down", direction))
         self._held.add(direction)
-        self.events.append(("up", direction))
-        self._held.discard(direction)
+        if not hasattr(self, "holds"):
+            self.holds = []
+        self.holds.append(float(hold or 0.0))
+        if not hold:
+            self.events.append(("up", direction))
+            self._held.discard(direction)
+        else:
+            held_by_hold.add(direction)
+            self._hold_keys = held_by_hold
         self.taps.append(direction)
         return True
 

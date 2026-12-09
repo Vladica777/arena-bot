@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -251,6 +252,33 @@ class WindowsInputTest(unittest.TestCase):
         self.assertTrue(io.tap(Direction.RIGHT))
         self.assertEqual(api.sent, [[("key", 0x4D, 0x27, KEYDOWN), ("key", 0x4D, 0x27, KEYUP)]])
         self.assertEqual(io.held_keys, frozenset())
+
+    def test_tap_hold_releases_later_on_a_timer(self):
+        io, api, _ = make()
+        self.assertTrue(io.tap(Direction.UP, hold=0.05))
+        self.assertEqual(api.sent, [[("key", 0x48, 0x26, KEYDOWN)]])          # key-down only so far
+        self.assertEqual(io.held_keys, frozenset({Direction.UP}))
+        time.sleep(0.15)
+        self.assertEqual(api.sent[-1], [("key", 0x48, 0x26, KEYUP)])
+        self.assertEqual(io.held_keys, frozenset())
+
+    def test_new_hold_releases_the_held_key_first_in_one_batch(self):
+        io, api, _ = make()
+        io.tap(Direction.LEFT, hold=0.2)
+        io.tap(Direction.UP, hold=0.2)
+        self.assertEqual(api.sent[1], [("key", 0x4B, 0x25, KEYUP), ("key", 0x48, 0x26, KEYDOWN)])
+        io.release_all()
+        time.sleep(0.3)
+        ups = [b for b in api.sent if b == [("key", 0x48, 0x26, KEYUP)]]
+        self.assertEqual(len(ups), 1)                                          # the timer did not release twice
+        self.assertEqual(io.held_keys, frozenset())
+
+    def test_timed_release_is_sent_even_after_focus_moved(self):
+        io, api, _ = make()
+        io.tap(Direction.DOWN, hold=0.03)
+        api.fg = 3
+        time.sleep(0.12)
+        self.assertEqual(api.sent[-1], [("key", 0x50, 0x28, KEYUP)])        # never leave an injected key down
 
     def test_tap_refused_when_not_in_front(self):
         io, api, _ = make()

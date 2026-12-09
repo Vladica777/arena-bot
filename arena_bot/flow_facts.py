@@ -125,6 +125,10 @@ def analyse(dirs):
                 spawns += 1
             elif ev == "item_seen":
                 items.append(e)
+            elif ev in ("item_kind", "item_taken", "item_expired"):
+                item_ev[(ev, e.get("kind"))] += 1
+                if ev != "item_kind" and e.get("visible_s") is not None:
+                    item_vis.setdefault(e.get("kind"), []).append(e["visible_s"])
             elif ev == "item_gone":
                 gone.append(e)
             elif ev == "turn":
@@ -204,7 +208,83 @@ def analyse(dirs):
              len(planner_ms)),
         fact("planner modes", dict(modes), sum(modes.values())),
     ]
+    rows += timing_facts(dirs)
     return rows
+
+
+_OPP = {"u": "d", "d": "u", "l": "r", "r": "l"}
+
+
+def timing_facts(dirs):
+    """Timing section: cell interval from the head track, keys that turned the snake, v2 landing/latency
+    estimates (``turn_landing``/``timing``/``tick_change`` events), and items seen."""
+    cell_ms, keys_turn, keys_acted, lat_hi = [], 0, 0, []
+    landing = Counter()
+    lat_est, tick_est, tick_changes, items = [], [], 0, []
+    item_ev, item_vis = Counter(), {}
+    for d in dirs:
+        frames = _jsonl(d / "frames.jsonl")
+        last_head = last_t = hd = None
+        hd_changes = []
+        sent = []
+        for f in frames:
+            if "t" not in f:
+                continue
+            if f.get("sn"):
+                h = tuple(f["sn"][0])
+                if last_head is not None and h != last_head and last_t is not None:
+                    dt = (f["t"] - last_t) * 1000.0
+                    if 60 <= dt <= 600:
+                        cell_ms.append(dt)
+                if h != last_head:
+                    last_head, last_t = h, f["t"]
+            if f.get("hd"):
+                if hd is not None and f["hd"] != hd:
+                    hd_changes.append((f["t"], f["hd"]))
+                hd = f["hd"]
+            if f.get("k") in _OPP and hd and f["k"] not in (hd, _OPP[hd]):
+                sent.append((f.get("kt", f["t"]), f["k"]))
+        for t, k in sent:
+            keys_turn += 1
+            hit = [ht for ht, nh in hd_changes if t <= ht <= t + 0.6 and nh == k]
+            if hit:
+                keys_acted += 1
+                lat_hi.append(round((hit[0] - t) * 1000.0))
+        for e in _jsonl(d / "events.jsonl"):
+            ev = e.get("ev")
+            if ev == "turn_landing":
+                landing[e.get("result")] += 1
+            elif ev == "timing":
+                lat_est.append(e.get("latency_ms"))
+                tick_est.append(e.get("tick_ms"))
+            elif ev == "tick_change":
+                tick_changes += 1
+            elif ev == "item_seen":
+                items.append(e)
+
+    def fact(name, value, n):
+        return {"fact": name, "value": value, "evidence": n,
+                "status": "measured (recording)" if n else "unknown"}
+
+    colours = Counter(tuple(int(c) // 32 * 32 for c in (i.get("rgb") or (0, 0, 0))) for i in items)
+    return [
+        fact("timing: cell interval ms (median, head track)", _med(cell_ms), len(cell_ms)),
+        fact("timing: turn keys that turned the snake", f"{keys_acted}/{keys_turn}", keys_turn),
+        fact("timing: key -> drawn head turns ms (median)", _med(lat_hi), len(lat_hi)),
+        fact("timing: v2 turn landing (hit/early/late)", dict(landing), sum(landing.values())),
+        fact("timing: v2 learned latency ms (median)", _med([x for x in lat_est if x is not None]), len(lat_est)),
+        fact("timing: v2 learned tick ms (median)", _med([x for x in tick_est if x]), len(tick_est)),
+        fact("timing: speed changes detected", tick_changes, tick_changes),
+        fact("items: sightings by colour (rgb/32)", {str(list(k)): v for k, v in colours.most_common(8)}, len(items)),
+        fact("items: seen by kind (v3)", {k: v for (e, k), v in item_ev.items() if e == "item_kind"},
+             sum(v for (e, k), v in item_ev.items() if e == "item_kind")),
+        fact("items: taken by kind (v3)", {k: v for (e, k), v in item_ev.items() if e == "item_taken"},
+             sum(v for (e, k), v in item_ev.items() if e == "item_taken")),
+        fact("items: expired by kind (v3)", {k: v for (e, k), v in item_ev.items() if e == "item_expired"},
+             sum(v for (e, k), v in item_ev.items() if e == "item_expired")),
+        fact("items: visible s by kind (median)", {k: _med(v) for k, v in item_vis.items()},
+             sum(len(v) for v in item_vis.values())),
+    ]
 
 
 def main(argv=None):

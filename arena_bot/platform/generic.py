@@ -185,6 +185,7 @@ class GuardedDesktopIO:
         self._grabber = grabber
         self._lock = threading.RLock()
         self._held: set[Direction] = set()
+        self._hold_tokens: dict[Direction, object] = {}     # keys held down by tap(hold=...) until their timer
         self._held_mouse: HeldMouse | None = None
         self.last_click_result: str | None = None
         self.last_capture_scale: tuple[float, float] | None = None
@@ -448,10 +449,32 @@ class GuardedDesktopIO:
         if not self._os_input_ok():
             raise NativePermissionError(self.INPUT_HELP)
 
-    def tap(self, direction: Direction) -> bool:
+    MAX_KEY_HOLD = 0.25   # seconds; longer holds are clamped
+
+    def _timed_release(self, direction: Direction, token: object) -> None:
+        """Key-up for a held tap, unless a newer press of the key or release_all() got there first. The
+        key-up is sent even if the target lost focus meanwhile: an injected key left down would stay down
+        system-wide (and auto-repeat on X11)."""
+        with self._lock:
+            if self._hold_tokens.get(direction) is not token or direction not in self._held:
+                return
+            self._hold_tokens.pop(direction, None)
+            try:
+                self._os_send_keys([(direction, False)])
+                self._held.discard(direction)
+            except Exception:
+                pass
+
+    def tap(self, direction: Direction, hold: float = 0.0) -> bool:
         """Press and release one arrow key in the focused target window (one batch). False (nothing sent)
-        when the target is not in front or the emergency stop is active."""
+        when the target is not in front or the emergency stop is active.
+
+        ``hold`` (seconds, default 0) keeps the key down that long, without blocking: a timer sends the
+        key-up. Games that poll the key state once per animation frame never see a key whose down and up
+        arrive between two frames. Any arrow key still held from an earlier hold is released first, in
+        the same batch, so a held key can never mask the new one."""
         direction = Direction(direction)
+        hold = min(self.MAX_KEY_HOLD, max(0.0, float(hold or 0.0)))
         with self._lock:
             if self.emergency_pressed():
                 return False
@@ -464,9 +487,27 @@ class GuardedDesktopIO:
                 return False
             if pid is None:
                 return False
+            batch = []
+            for other in sorted((d for d in self._hold_tokens if d in self._held), key=lambda d: d.value):
+                self._hold_tokens.pop(other, None)
+                batch.append((other, False))
+            self._hold_tokens.clear()
             self._held.add(direction)
+            if hold > 0.0:
+                self._os_send_keys(batch + [(direction, True)])
+                for other, _down in batch:
+                    if other is not direction:
+                        self._held.discard(other)
+                token = object()
+                self._hold_tokens[direction] = token
+                timer = threading.Timer(hold, self._timed_release, (direction, token))
+                timer.daemon = True
+                timer.start()
+                return True
             # If the batch raises, the key stays in _held so release_all() sends its key-up.
-            self._os_send_keys([(direction, True), (direction, False)])
+            self._os_send_keys(batch + [(direction, True), (direction, False)])
+            for other, _down in batch:
+                self._held.discard(other)
             self._held.discard(direction)
             return True
 
@@ -584,6 +625,16 @@ class GuardedDesktopIO:
         with self._lock:
             self._release_mouse()
             held, self._held = set(self._held), set()
+            timed, self._hold_tokens = set(self._hold_tokens), {}
+            if not held:
+                return
+            for direction in sorted(held & timed, key=lambda d: d.value):
+                # a timed hold's key-up is always sent (see _timed_release)
+                held.discard(direction)
+                try:
+                    self._os_send_keys([(direction, False)])
+                except Exception:
+                    pass
             if not held:
                 return
             try:

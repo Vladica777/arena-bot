@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -163,6 +164,24 @@ class X11InputTest(unittest.TestCase):
         io, api = make()
         self.assertTrue(io.tap(Direction.UP))
         self.assertEqual(api.keys, [[("Up", True), ("Up", False)]])
+
+    def test_tap_hold(self):
+        io, api = make()
+        self.assertTrue(io.tap(Direction.LEFT, hold=0.05))
+        self.assertEqual(api.keys, [[("Left", True)]])
+        io.tap(Direction.DOWN, hold=0.05)                      # releases the held key first, one XTEST batch
+        self.assertEqual(api.keys[1], [("Left", False), ("Down", True)])
+        time.sleep(0.15)
+        self.assertEqual(api.keys[-1], [("Down", False)])
+        self.assertEqual(io.held_keys, frozenset())
+
+    def test_maze_tap_unchanged_after_a_hold(self):
+        io, api = make()
+        io.tap(Direction.UP, hold=0.2)
+        io.tap(Direction.RIGHT)
+        self.assertEqual(api.keys[1], [("Up", False), ("Right", True), ("Right", False)])
+        time.sleep(0.25)
+        self.assertEqual(len(api.keys), 2)                     # no late key-up for the released hold
 
     def test_tap_refused(self):
         io, api = make()

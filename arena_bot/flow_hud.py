@@ -138,6 +138,11 @@ def feed_flow_hud(hud: FlowHudReader, io: Any, board_roi, ctrl: Any, now: float 
         hud.poll(io, board_roi, now)
         hints = hud.hints(now)
         for c in (ctrl, getattr(ctrl, "active", None), getattr(ctrl, "probe", None)):
+            if c is not None and hasattr(c, "flow_planner"):
+                try:
+                    c.flow_hud_hint = dict(hints)     # timing: per-level calibration key
+                except Exception:
+                    pass
             p = getattr(c, "flow_planner", None) if c is not None else None
             if p is None:
                 continue

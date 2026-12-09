@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QLabel,QPushButt
 from .lab import LocalGame
 from .profile import Profile
 from .controller import Controller
-from .dispatch import should_send,cadence_ok,defer_command
+from .dispatch import should_send,cadence_ok,defer_command,flow_tap
 from .vision import VisionConfig, VisionTracker
 from .native import (InvalidPointError, InvalidROIError, NativeError, NativePermissionError,
                      NativeUnavailableError)
@@ -138,6 +138,7 @@ def front_target_window(io):
     else None (see ``target_window``)."""
     got=target_window(io)
     return None if got is None else got[1]
+
 
 class WindowTracker:
     """Follows the target window's geometry so a dragged/resized/restored
@@ -803,7 +804,7 @@ class DesktopWorker(QThread):
                             defer_command(ctrl,result.plan.direction,time.monotonic())
                             self.cancel.wait(.015)
                             continue
-                        if not io.tap(result.plan.direction):
+                        if not flow_tap(io,result.plan.direction,self.kind):
                             if continuous:
                                 ctrl.suspend('Input target changed')
                                 self.cancel.wait(.1)

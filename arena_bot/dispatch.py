@@ -41,3 +41,30 @@ def defer_command(controller,direction,now):
     inner=getattr(controller,'active',controller)
     fn=getattr(inner,'command_deferred',None)
     return bool(fn(direction,now)) if fn is not None else False
+
+
+def _flow_key_hold_s():
+    """Snake key hold in seconds (ARENA_FLOW_KEY_HOLD_MS, default 70 ms; 0 = instant tap as in v1).
+
+    IQOS Flow reads ``key.isDown`` once per animation frame, so a key whose
+    down and up arrive within one frame is never seen. Maze listens to keydown
+    events and keeps the instant tap."""
+    import os
+    raw=os.environ.get('ARENA_FLOW_KEY_HOLD_MS','70')
+    try:
+        ms=float(raw)
+    except ValueError:
+        ms=70.0
+    return max(0.0,min(250.0,ms))/1000.0
+
+FLOW_KEY_HOLD_S=_flow_key_hold_s()
+
+def flow_tap(io,direction,kind,hold_s=None):
+    """``io.tap`` with the Snake key hold; Maze (and IO objects without ``hold``) tap as before."""
+    hold=FLOW_KEY_HOLD_S if hold_s is None else hold_s
+    if kind=='flow' and hold>0:
+        try:
+            return io.tap(direction,hold=hold)
+        except TypeError:
+            pass
+    return io.tap(direction)
