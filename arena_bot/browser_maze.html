@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maze Vision Lab — local test fixture</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0f15; color: #d8dee9;
+               font: 15px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  main { width: 560px; margin: 24px auto; text-align: center; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+  p.note { margin: 0 0 14px; font-size: 13px; color: #8b95a7; }
+  .controls { display: flex; gap: 8px; justify-content: center; align-items: center; margin-bottom: 10px; }
+  .controls button { font: inherit; padding: 5px 14px; border-radius: 5px; border: 1px solid #3b4658;
+                     background: #1a2230; color: #d8dee9; cursor: pointer; }
+  .controls button:disabled { opacity: .45; cursor: default; }
+  #status { margin: 0 0 12px; font-variant-numeric: tabular-nums; min-height: 1.4em; }
+  /* Locator frame: magenta dots sit in the padding, strictly outside the 480x480 canvas. */
+  .frame { position: relative; display: inline-block; padding: 18px; line-height: 0; }
+  .dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #ff00ff; }
+  .dot.tl { left: 0; top: 0; }
+  .dot.tr { right: 0; top: 0; }
+  .dot.bl { left: 0; bottom: 0; }
+  .dot.br { right: 0; bottom: 0; }
+  /* CSS size equals backing-store size: 1 canvas pixel == 1 CSS pixel. */
+  #board { display: block; width: 480px; height: 480px; image-rendering: pixelated; }
+  /* Opt-in (?round_ticks=N) round-over overlay: opaque, covers exactly the canvas, never the dots. */
+  .round-over { position: absolute; left: 18px; top: 18px; width: 480px; height: 480px; box-sizing: border-box;
+                display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+                background: #0e1218; line-height: normal; z-index: 1; }
+  .round-over[hidden] { display: none; }
+  .round-over h2 { margin: 0; padding: 0 24px; font-size: 20px; font-weight: 600; line-height: normal; color: #f1f3f6; }
+  .round-over .pill { width: 180px; height: 44px; padding: 0; border: 0; border-radius: 30px;
+                      background: #e4e7eb; color: #14181e; font: 600 17px/normal -apple-system, "Segoe UI",
+                      Helvetica, Arial, sans-serif; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Maze Vision Lab — local test fixture</h1>
+  <p class="note">Offline pellet-maze board for computer-vision and keyboard tests. Arrow keys steer
+    (one turn is remembered until it fits), Escape pauses. The middle row is a wrap-around tunnel.</p>
+  <div class="controls">
+    <button type="button" id="start">Start</button>
+    <button type="button" id="pause">Pause</button>
+    <button type="button" id="reset">Reset</button>
+  </div>
+  <div id="status" aria-live="polite"></div>
+  <div class="frame">
+    <span class="dot tl" aria-hidden="true"></span>
+    <span class="dot tr" aria-hidden="true"></span>
+    <span class="dot bl" aria-hidden="true"></span>
+    <span class="dot br" aria-hidden="true"></span>
+    <canvas id="board" width="480" height="480" role="img"
+            aria-label="Pellet maze board, 20 by 20 grid"></canvas>
+    <div id="round-over" class="round-over" role="dialog" aria-labelledby="round-over-title" hidden>
+      <h2 id="round-over-title">Ai rămas fără încercări...</h2>
+      <button type="button" id="restart" class="pill">Începe din nou</button>
+    </div>
+    <div id="intro" class="round-over" role="dialog" aria-labelledby="intro-title" hidden>
+      <h2 id="intro-title">Explorează local Maze</h2>
+      <button type="button" id="beginround" class="pill">Începe acum</button>
+    </div>
+  </div>
+</main>
+<script>
+"use strict";
+(function () {
+  // Must stay identical to arena_bot/maze.py MAZE_PALETTE (lab.py PALETTE + enemy);
+  // checked by tests/test_browser_maze.py.
+  const PALETTE = {"head": [255, 243, 191], "body": [66, 212, 198], "food": [255, 102, 136], "wall": [89, 100, 120], "background": [23, 33, 47], "enemy": [222, 70, 90]};
+  const COLS = 20, ROWS = 20, CELL = 24, TICK_MS = 180, SEED = 1, METRICS_EVERY = 5;
+  const CHASE = 0.5;        // chance an enemy steps toward the player instead of wandering
+  // Original layout. '#' wall, '.' open (every open cell except the player spawn holds a pellet).
+  // Row 9 is the tunnel: its two edge cells are open and wrap horizontally.
+  const MAZE = [
+    "####################",
+    "#........##........#",
+    "#.##.###.##.###.##.#",
+    "#..................#",
+    "#.##.#.######.#.##.#",
+    "#....#...##...#....#",
+    "####.###.##.###.####",
+    "####.#........#.####",
+    "####.#.######.#.####",
+    "....................",
+    "####.#.######.#.####",
+    "####.#........#.####",
+    "####.#.######.#.####",
+    "#........##........#",
+    "#.##.###.##.###.##.#",
+    "#..#............#..#",
+    "##.#.#.######.#.#.##",
+    "#....#...##...#....#",
+    "#..................#",
+    "####################"
+  ];
+  const PLAYER_SPAWN = [9, 15];
+  const PLAYER_DIR = "left";
+  const ENEMY_SPAWNS = [[9, 7], [10, 11], [10, 7], [9, 11]];
+  const DIRS = {
+    up:    {dx: 0, dy: -1, opp: "down"},
+    right: {dx: 1, dy: 0,  opp: "left"},
+    down:  {dx: 0, dy: 1,  opp: "up"},
+    left:  {dx: -1, dy: 0, opp: "right"},
+  };
+  const DIR_ORDER = ["up", "right", "down", "left"];
+  const KEYMAP = {ArrowUp: "up", ArrowRight: "right", ArrowDown: "down", ArrowLeft: "left"};
+
+  const canvas = document.getElementById("board");
+  const ctx = canvas.getContext("2d", {alpha: false});
+  const statusEl = document.getElementById("status");
+  const btn = {
+    start: document.getElementById("start"),
+    pause: document.getElementById("pause"),
+    reset: document.getElementById("reset"),
+    restart: document.getElementById("restart"),
+    begin: document.getElementById("beginround"),
+  };
+  const overlay = document.getElementById("round-over");
+  const intro = document.getElementById("intro");
+
+  const params = new URLSearchParams(location.search);
+  function intParam(name, dflt, lo, hi) {
+    const raw = params.get(name);
+    const v = raw === null || raw === "" ? dflt : Math.floor(Number(raw));
+    return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : dflt;
+  }
+  const INPUT_DELAY_MS = intParam("input_delay_ms", 0, 0, 800);
+  const GHOSTS = intParam("ghosts", 3, 0, ENEMY_SPAWNS.length);
+  // Opt-in restart test: 0 (default / missing / invalid / <= 0) disables it; otherwise clamped to 5..1000.
+  const ROUND_TICKS = intParam("round_ticks", 0, 0, 1000) > 0 ? intParam("round_ticks", 0, 5, 1000) : 0;
+  // Opt-in two-stage restart (?restart_intro=1, only together with round_ticks): "Începe din nou"
+  // opens an intro screen and the round only runs after its own "Începe acum" click.
+  const RESTART_INTRO = ROUND_TICKS > 0 && params.get("restart_intro") === "1";
+
+  let keys = 0, lastKey = null;           // cumulative across rounds
+  let restartCount = 0, totalSteps = 0;   // reported only when ROUND_TICKS > 0
+  let introShown = false, beginCount = 0; // only ever change when RESTART_INTRO
+  let g = null;           // game state; replaced (new identity) on every reset
+  let generation = 0;     // bumps on reset so delayed inputs from an older game are dropped
+  let timer = null;
+
+  // Small deterministic PRNG (mulberry32); enemy choices are reproducible per seed + inputs.
+  function prng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const key = (x, y) => x + "," + y;
+  const same = (a, b) => a[0] === b[0] && a[1] === b[1];
+  const WALLS = new Set();
+  for (let y = 0; y < ROWS; y++)
+    for (let x = 0; x < COLS; x++)
+      if (MAZE[y][x] === "#") WALLS.add(key(x, y));
+
+  // Horizontal edges wrap (only the tunnel row is open there); vertical edges never do.
+  function neighbor(cell, d) {
+    const x = ((cell[0] + DIRS[d].dx) % COLS + COLS) % COLS, y = cell[1] + DIRS[d].dy;
+    return (y >= 0 && y < ROWS) ? [x, y] : null;
+  }
+  const passable = c => c !== null && !WALLS.has(key(c[0], c[1]));
+
+  function distancesFrom(src) {
+    const dist = new Map([[key(src[0], src[1]), 0]]);
+    const queue = [src];
+    for (let i = 0; i < queue.length; i++) {
+      const cur = queue[i], dc = dist.get(key(cur[0], cur[1]));
+      for (const d of DIR_ORDER) {
+        const n = neighbor(cur, d);
+        if (!passable(n) || dist.has(key(n[0], n[1]))) continue;
+        dist.set(key(n[0], n[1]), dc + 1);
+        queue.push(n);
+      }
+    }
+    return dist;
+  }
+
+  function newGame() {
+    generation += 1;
+    const pellets = new Set();
+    for (let y = 0; y < ROWS; y++)
+      for (let x = 0; x < COLS; x++)
+        if (!WALLS.has(key(x, y)) && !(x === PLAYER_SPAWN[0] && y === PLAYER_SPAWN[1])) pellets.add(key(x, y));
+    g = {
+      gen: generation,
+      rand: prng(SEED),
+      player: PLAYER_SPAWN.slice(),
+      dir: PLAYER_DIR,
+      wanted: null,         // ONE requested turn, applied at the first tick where it is legal
+      enemies: ENEMY_SPAWNS.slice(0, GHOSTS).map(c => ({pos: c.slice(), dir: c[0] < COLS / 2 ? "left" : "right"})),
+      pellets: pellets,
+      total: pellets.size,
+      score: 0,
+      steps: 0,             // number of ticks on which the player actually moved
+      ticks: 0,
+      alive: true,
+      won: false,
+      timedOut: false,      // round ended by ROUND_TICKS rather than a capture
+      running: false,
+    };
+  }
+
+  function moveEnemies() {
+    const toward = distancesFrom(g.player);
+    const taken = new Set(g.enemies.map(e => key(e.pos[0], e.pos[1])));
+    for (const e of g.enemies) {
+      taken.delete(key(e.pos[0], e.pos[1]));
+      let moves = DIR_ORDER.map(d => ({d: d, n: neighbor(e.pos, d)}))
+                           .filter(m => passable(m.n) && !taken.has(key(m.n[0], m.n[1])));
+      if (!moves.length) { taken.add(key(e.pos[0], e.pos[1])); continue; }
+      const forward = moves.filter(m => m.d !== DIRS[e.dir].opp);
+      if (forward.length) moves = forward;
+      let pick;
+      if (g.rand() < CHASE) {
+        pick = moves[0];
+        for (const m of moves) {
+          const dm = toward.get(key(m.n[0], m.n[1])), dp = toward.get(key(pick.n[0], pick.n[1]));
+          if ((dm === undefined ? 1e9 : dm) < (dp === undefined ? 1e9 : dp)) pick = m;
+        }
+      } else {
+        pick = moves[Math.floor(g.rand() * moves.length)];
+      }
+      e.pos = pick.n;
+      e.dir = pick.d;
+      taken.add(key(e.pos[0], e.pos[1]));
+    }
+  }
+
+  function finish(alive) {
+    g.alive = alive;
+    if (alive) g.won = true;
+    stopTimer();
+    g.running = false;
+    render();
+    postMetrics();
+  }
+
+  function step() {
+    if (!g.alive || g.won) return;
+    g.ticks += 1;
+    // Player: a waiting turn is taken as soon as it is legal (reversal included), then cleared.
+    if (g.wanted !== null && passable(neighbor(g.player, g.wanted))) {
+      g.dir = g.wanted;
+      g.wanted = null;
+    }
+    const old = g.player;
+    const nxt = neighbor(g.player, g.dir);
+    if (passable(nxt)) {        // otherwise it rests against the wall, keeping its heading
+      g.player = nxt;
+      g.steps += 1;
+      totalSteps += 1;
+    }
+    if (g.enemies.some(e => same(e.pos, g.player))) { finish(false); return; }
+    const pk = key(g.player[0], g.player[1]);
+    if (g.pellets.delete(pk)) g.score += 1;
+    if (g.pellets.size === 0) { finish(true); return; }
+    if (g.ticks % 3 !== 0) {    // enemies move on two of every three ticks
+      const before = g.enemies.map(e => e.pos);
+      moveEnemies();
+      const caught = g.enemies.some((e, i) =>
+        same(e.pos, g.player) || (same(before[i], g.player) && same(e.pos, old)));  // includes edge swap
+      if (caught) { finish(false); return; }
+    }
+    if (ROUND_TICKS > 0 && g.ticks >= ROUND_TICKS) { g.timedOut = true; finish(false); return; }
+    render();
+    if (g.ticks % METRICS_EVERY === 0) postMetrics();
+  }
+
+  function rgb(name) { const c = PALETTE[name]; return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")"; }
+
+  function disc(x, y, r) {
+    ctx.beginPath();
+    ctx.arc(x * CELL + CELL / 2, y * CELL + CELL / 2, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function roundedCell(x, y, inset, r) {
+    const x0 = x * CELL + inset, y0 = y * CELL + inset, x1 = (x + 1) * CELL - inset, y1 = (y + 1) * CELL - inset;
+    ctx.beginPath();
+    ctx.moveTo(x0 + r, y0);
+    ctx.arcTo(x1, y0, x1, y1, r);
+    ctx.arcTo(x1, y1, x0, y1, r);
+    ctx.arcTo(x0, y1, x0, y0, r);
+    ctx.arcTo(x0, y0, x1, y0, r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Same geometry as MazeGame.frame(cell_size=24): walls inset 2px, pellets ~8px discs,
+  // enemies rounded squares inset 3px, player an 18px disc. Enemies over pellets, player on top.
+  function render() {
+    ctx.fillStyle = rgb("background");
+    ctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
+    ctx.fillStyle = rgb("wall");
+    WALLS.forEach(k => { const p = k.split(","); ctx.fillRect(+p[0] * CELL + 2, +p[1] * CELL + 2, CELL - 4, CELL - 4); });
+    ctx.fillStyle = rgb("food");
+    g.pellets.forEach(k => { const p = k.split(","); disc(+p[0], +p[1], 4); });
+    ctx.fillStyle = rgb("enemy");
+    for (const e of g.enemies) roundedCell(e.pos[0], e.pos[1], 3, 6);
+    ctx.fillStyle = rgb("head");
+    disc(g.player[0], g.player[1], 9);
+    updateUi();
+  }
+
+  function updateUi() {
+    if (params.get("intro_title")) document.getElementById("intro-title").textContent = params.get("intro_title").slice(0, 120);
+    const state = g.timedOut ? "Out of time — press Reset" : !g.alive ? "Caught — press Reset" :
+                  g.won ? "Cleared — press Reset" : (g.running ? "Running" : "Paused");
+    statusEl.textContent = "Maze · " + state + " · Pellets " + g.score + "/" + g.total + " · Steps " + g.steps;
+    btn.start.disabled = !g.alive || g.won || g.running || introShown;
+    btn.pause.disabled = !g.running;
+    overlay.hidden = !roundOver();
+    intro.hidden = !introShown;
+  }
+
+  // The overlay only exists for the opt-in restart test; default fixtures never show it.
+  function roundOver() { return ROUND_TICKS > 0 && (!g.alive || g.won); }
+
+  function stopTimer() { if (timer !== null) { clearInterval(timer); timer = null; } }
+
+  function start() {
+    if (!g.alive || g.won || g.running || introShown) return;
+    g.running = true;
+    timer = setInterval(step, TICK_MS);
+    updateUi();
+    postMetrics();
+  }
+
+  function pause() {
+    if (!g.running) return;
+    stopTimer();
+    g.running = false;
+    updateUi();
+    postMetrics();
+  }
+
+  function reset() {
+    stopTimer();
+    newGame();
+    render();
+    postMetrics();
+  }
+
+  // "Începe din nou": only acts on a finished opt-in round; a fresh round starts running at once,
+  // or, with RESTART_INTRO, waits paused behind the intro screen until "Începe acum" is clicked.
+  // Counted separately from the Reset button, which never increments restartCount.
+  function restart() {
+    if (!roundOver()) return;
+    restartCount += 1;
+    if (RESTART_INTRO) introShown = true;
+    reset();                  // new game identity + generation: pending delayed keys are dropped
+    if (!RESTART_INTRO) start();
+  }
+
+  // "Începe acum": only acts while the intro is shown; starts the waiting round (no new restart).
+  function begin() {
+    if (!introShown) return;
+    introShown = false;
+    beginCount += 1;
+    start();
+  }
+
+  function metrics() {
+    const m = {variant: "maze", steps: g.steps, score: g.score, alive: g.alive,
+               running: g.running, lastKey: lastKey, keys: keys};
+    if (ROUND_TICKS > 0) { m.restartCount = restartCount; m.totalSteps = totalSteps; }
+    if (RESTART_INTRO) m.beginCount = beginCount;
+    return m;
+  }
+
+  // Test telemetry only: the bot never reads this; the harness asserts on it via the local server.
+  function postMetrics() {
+    if (location.protocol !== "http:") return;
+    try {
+      fetch("/metrics", {method: "POST", headers: {"Content-Type": "application/json"},
+                         body: JSON.stringify(metrics()), keepalive: true}).catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+
+  function onKeyDown(e) {
+    if (e.key === "Escape") {
+      pause();
+      return;
+    }
+    const d = KEYMAP[e.key];
+    if (!d) return;
+    e.preventDefault();
+    keys += 1;
+    lastKey = e.key;
+    const game = g, gen = generation;
+    const apply = () => {
+      if (g !== game || generation !== gen) return;   // stale: issued before a reset
+      if (g.alive && !g.won) g.wanted = d;            // latest request replaces a waiting one
+    };
+    if (INPUT_DELAY_MS > 0) setTimeout(apply, INPUT_DELAY_MS); else apply();
+    postMetrics();
+  }
+
+  function click(el, fn) {
+    el.addEventListener("click", () => { fn(); el.blur(); });
+  }
+
+  click(btn.start, start);
+  click(btn.pause, pause);
+  click(btn.reset, reset);
+  click(btn.restart, restart);
+  click(btn.begin, begin);
+  window.addEventListener("keydown", onKeyDown);
+
+  newGame();
+  render();
+})();
+</script>
+</body>
+</html>

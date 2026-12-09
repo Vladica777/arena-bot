@@ -1,0 +1,49 @@
+{
+  "name": "IQOS Flow \u2014 recorded 21\u00d714 icons",
+  "cols": 21,
+  "rows": 14,
+  "wrap": false,
+  "roi": [
+    123,
+    358,
+    457,
+    305
+  ],
+  "palette": {
+    "head": [
+      255,
+      243,
+      191
+    ],
+    "body": [
+      66,
+      212,
+      198
+    ],
+    "food": [
+      255,
+      102,
+      136
+    ],
+    "wall": [
+      89,
+      100,
+      120
+    ],
+    "background": [
+      23,
+      33,
+      47
+    ],
+    "enemy": [
+      222,
+      70,
+      90
+    ]
+  },
+  "tolerance": 65,
+  "calibrated": false,
+  "engine": "iqos-flow",
+  "input_delay_ms": 0,
+  "game": "flow"
+}

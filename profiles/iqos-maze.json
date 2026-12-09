@@ -1,0 +1,49 @@
+{
+  "name": "IQOS Maze \u2014 adaptive icon grid, measured delay",
+  "cols": 21,
+  "rows": 15,
+  "wrap": true,
+  "roi": [
+    91,
+    390,
+    520,
+    371
+  ],
+  "palette": {
+    "head": [
+      255,
+      243,
+      191
+    ],
+    "body": [
+      66,
+      212,
+      198
+    ],
+    "food": [
+      255,
+      102,
+      136
+    ],
+    "wall": [
+      89,
+      100,
+      120
+    ],
+    "background": [
+      23,
+      33,
+      47
+    ],
+    "enemy": [
+      222,
+      70,
+      90
+    ]
+  },
+  "tolerance": 65,
+  "calibrated": false,
+  "engine": "iqos-maze",
+  "input_delay_ms": 230,
+  "game": "maze"
+}

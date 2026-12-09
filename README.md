@@ -37,7 +37,11 @@ real time.
 
 ## Screenshots
 
-_Screenshots will be added here._
+<p align="center">
+  <img src="assets/screenshots/window-maze-ready.png" alt="Arena Bot window, Maze mode, ready" width="480"><br>
+  <img src="assets/screenshots/window-snake-running.png" alt="Snake mode, running" width="300">
+  <img src="assets/screenshots/window-maze-paused.png" alt="Maze mode, paused while the game is not in front" width="300">
+</p>
 
 ## Install
 
@@ -66,7 +70,7 @@ git clone https://github.com/iediot/arena-bot.git
 cd arena-bot
 python3 -m venv .venv                 # Python 3.11 or newer
 .venv/bin/pip install -r requirements-lock.txt
-.venv/bin/python -m arena_bot.simple_ui
+.venv/bin/python -m arena_bot.simple_ui              # add --game maze or --game flow (snake) to pick a mode
 ```
 
 You can also double-click **Arena Bot.command**. It creates the virtualenv on first run.

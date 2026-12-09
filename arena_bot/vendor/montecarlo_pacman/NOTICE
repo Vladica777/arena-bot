@@ -1,0 +1,71 @@
+Vendored component: montecarlo_pacman (Python port of the search core)
+
+Upstream : "Monte Carlo Pac-Man" by Stewart MacKenzie-Leigh -- a published research controller for the
+           Ms Pac-Man vs Ghosts League framework (Strathclyde placement / PlanSIG 2012 paper per its README).
+           https://github.com/sjmeverett/montecarlo-pacman (also github.com/stewartml/montecarlo-pacman)
+Pinned   : master @ 49b12ea86d108d959ee6df4d2969bb81857f79c2 (2013-01-13)
+License  : MIT (see LICENSE in this directory: upstream text, whitespace-normalised (1089 B here vs 1091 B
+           upstream raw @49b12ea); wording unchanged)
+
+Ported (logic translated from Java to Python; structure and names kept where practical):
+  src/pacman/entries/pacman/MonteCarloPacManSimulator.java  -> mcts.py: MonteCarloSimulator
+      (runSimulation select / expand / evaluate-all-children / rollout / backprop, bestNode)
+  src/pacman/entries/pacman/GameNode.java                    -> mcts.py: GameNode
+  src/pacman/entries/pacman/selectionpolicies/LevineUcbSelectionPolicy.java,
+  src/pacman/entries/pacman/selectionpolicies/UcbSelectionPolicyBase.java -> mcts.py: LevineUcbSelectionPolicy
+  src/pacman/entries/pacman/MonteCarloPacManParameters.java  -> mcts.py: Parameters (defaults kept)
+  src/pacman/entries/pacman/MyPacMan.java                    -> real-time loop (MonteCarloSimulator.search) and
+      the host's per-call slice loop in arena_bot/mcts_planner.py
+  src/pacman/entries/pacman/evaluators/DistanceToOpportunityEvaluator.java,
+  PowerPillDistanceEvaluator.java, PowerPillActiveEvaluator.java
+                                                             -> arena_bot/mcts_planner.py: MctsMazePlanner._evaluators
+      (mapping: pill -> required dot, edible ghost -> edible blue flame, power pill -> freeze pickup;
+       PowerPillDistance follows the upstream CODE: penalty when the nearest flame is CLOSER than 10,
+       contrary to its javadoc)
+
+NOT used / NOT vendored: anything from the Essex framework (PacManVsGhosts6.2.jar, data/, Game, Constants,
+StarterPacMan, Legacy ghosts, Executor, Runner), whose separate copyright.txt license was not verified.
+The forward model, rollout policy and flame model are written by the host (arena_bot/mcts_planner.py).
+
+Deviations from upstream:
+  D1 Game-agnostic: the framework Game object is replaced by a ForwardModel protocol
+     (copy, possible_moves, play, advance_to_node, rollout, value, terminal).
+  D2 Open loop only: upstream's useGhostPositions=false mode (children keyed by move; no ghost chance nodes).
+  D3 Death is penalised wherever it happens in the simulation (upstream checks lives before the rollout only);
+     rollouts are bounded by the host horizon (upstream runs to game over / 1e7 steps).
+  D4 Completion reward applied by the host value() whenever all required dots are eaten
+     (upstream adds it only on the expansion path); score is the gain within the simulation.
+  D5 Search additionally capped by a maximum simulation count and the host's CPU accountant.
+  D6 Deterministic RNG supplied by the caller (upstream uses global randomness).
+  D7 Host value() adds one leaf term at the horizon: -alpha * walking distance to the nearest required dot.
+  D8 GameNode additionally counts simulations that ended in death (diagnostics; selection/backprop unchanged).
+  D9' (REUSE-CORRECTIONS; replaces D9) Upstream structure restored: the tree root is the NEXT
+     decision node (isAtNode: junction / against wall / power-pickup node) along the heading from the cell where
+     a key sent now acts; mid-corridor the root additionally has a reversal-now child (our player can reverse
+     inside corridors). ONE tree persists along the corridor and is discarded once the node is passed
+     (upstream discardTreeOnDecision), when the scene type changes (edible/frozen appear/disappear), or when a
+     verified flame heading appears/changes (statistics are conditional on the heading belief). Between nodes
+     the host keeps the heading; it reverses only if continuing fails the root hard rule (imminent contact).
+     A death-rate trigger (>= 0.5) was implemented and measured: estimates from two different small trees
+     disagreed and produced ABAB in the F4 fixture, so it is disabled (MctsConfig.emergency_death=None).
+     Compute: a fixed number of simulations per DISTINCT observed scene (content-keyed; repeat frames
+     and same-frame replans add none), RNG seeded by crc32 of the scene content, CPU charged per simulation
+     to an observation-time token bucket; thread-CPU emergency abort only. Decisions are a function of the
+     observation sequence, not of frame rate, window size, object ids or machine speed.
+  D11 Host decision rule option (MctsConfig.decision): default "max_mean" = upstream bestNode (max mean +
+     evaluator bonus). The earlier "veto" rule (keep the host's legacy move unless clearly deadlier) is kept only
+     as a NON-default option.
+  D12 Starvation fallback (host): too few total root visits -> host legacy move ONLY for the first
+     decision after the gate turns on; afterwards a low-visit tree still decides by MCTS (no per-frame
+     legacy/MCTS interleaving).
+  D10 The host asks for a move on every processed frame, so the evaluator bonuses are recomputed on each
+     call (upstream runs them only when isAtNode).
+  D13 Host forward-model / adapter facts (REUSE-CORRECTIONS): tracked flames use directed
+     non-reversing reach (the model's own dynamics) in the rollout policy and root danger; the rollout policy
+     never steps into a flame's current/next-tick cell and is consulted whenever a lethal flame is adjacent
+     (catch-up contact with 0.9-speed flames); one sprite = one flame (tween pair / forecast blob / forecast
+     cone of a tracked flame are mapped to ONE modelled flame, all their cells stay root contact danger);
+     edible/frozen remaining time counts from the onset estimate (first frame - CV confirmation - control lag)
+     with seconds converted by the measured player cell period.
+  Fixed upstream bugs: no ghost-node visit inflation (GameNode.getChild, unused with D2) and no NaN
+     ClassCastException path in UcbSelectionPolicyBase (unvisited child -> +inf UCB).
