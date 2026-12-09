@@ -1,10 +1,25 @@
-# Runtime dependencies (Python 3.11+, macOS 13+).
+# Runtime dependencies (Python 3.11+): macOS 13+, Windows 10/11, Linux with an X11 session.
 numpy>=2.0,<3
 Pillow>=11,<13
 opencv-python-headless>=4.10,<6
 # Only QtCore/QtGui/QtWidgets are used, so the Essentials wheel is enough.
 # (The optional native smoke-test helper needs the full "PySide6" package for QtWebEngine.)
 PySide6-Essentials>=6.8,<7
+# macOS: Quartz capture and input, AppKit, Apple Vision OCR.
 pyobjc-framework-Quartz>=10; sys_platform == 'darwin'
 pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'
 pyobjc-framework-Vision>=10; sys_platform == 'darwin'
+# Windows and Linux: screen capture.
+mss>=9,<11; sys_platform == 'win32' or sys_platform == 'linux'
+# Windows: the built-in OCR engine (Windows.Media.Ocr) through the WinRT projection.
+winrt-runtime>=2,<4; sys_platform == 'win32'
+winrt-Windows.Foundation>=2,<4; sys_platform == 'win32'
+winrt-Windows.Foundation.Collections>=2,<4; sys_platform == 'win32'
+winrt-Windows.Globalization>=2,<4; sys_platform == 'win32'
+winrt-Windows.Graphics.Imaging>=2,<4; sys_platform == 'win32'
+winrt-Windows.Media.Ocr>=2,<4; sys_platform == 'win32'
+winrt-Windows.Storage.Streams>=2,<4; sys_platform == 'win32'
+# Linux: X11 window list and XTEST input.
+python-xlib>=0.33; sys_platform == 'linux'
+# Windows and Linux: Tesseract OCR wrapper (the tesseract program itself is installed separately).
+pytesseract>=0.3.10; sys_platform == 'win32' or sys_platform == 'linux'

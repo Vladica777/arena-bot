@@ -1,0 +1,18 @@
+# Exact versions for the Windows x64 build (Python 3.13), resolved from requirements.txt.
+# Regenerate: uv pip compile requirements.txt --python-platform x86_64-pc-windows-msvc --python-version 3.13 --only-binary :all: --no-header --no-annotate -o requirements-lock-windows.txt
+mss==10.2.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pillow==12.3.0
+pyside6-essentials==6.12.1
+pytesseract==0.3.13
+shiboken6==6.12.1
+typing-extensions==4.16.0
+winrt-runtime==3.2.1
+winrt-windows-foundation==3.2.1
+winrt-windows-foundation-collections==3.2.1
+winrt-windows-globalization==3.2.1
+winrt-windows-graphics-imaging==3.2.1
+winrt-windows-media-ocr==3.2.1
+winrt-windows-storage-streams==3.2.1

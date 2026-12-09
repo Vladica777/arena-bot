@@ -1,0 +1,12 @@
+# Exact versions for the Linux x64 build (Python 3.13, glibc 2.35+), resolved from requirements.txt.
+# Regenerate: uv pip compile requirements.txt --python-platform x86_64-manylinux_2_35 --python-version 3.13 --only-binary :all: --no-header --no-annotate -o requirements-lock-linux.txt
+mss==10.2.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pillow==12.3.0
+pyside6-essentials==6.9.3
+pytesseract==0.3.13
+python-xlib==0.33
+shiboken6==6.9.3
+six==1.17.0

@@ -1,0 +1,217 @@
+# Tests on every push and pull request (Linux, Windows, macOS).
+# On a v* tag (or a manual run) it also builds the Windows and Linux packages with PyInstaller.
+# On a v* tag it attaches them, with SHA256SUMS.txt, to the GitHub release of that tag (created as a
+# draft if it does not exist yet). The macOS app is built and uploaded locally (release/build_app.sh,
+# release/make_release.sh); a manual run can also build it here as a workflow artifact.
+#
+# Only the default GITHUB_TOKEN is used, with write access in the release job alone.
+name: CI and release
+
+on:
+  push:
+    branches: [main, cross-platform]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_macos:
+        description: Also build the macOS app bundle (kept as a workflow artifact, not attached to a release)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: '3.13'
+            lock: requirements-lock-linux.txt
+          - os: windows-latest
+            python: '3.13'
+            lock: requirements-lock-windows.txt
+          - os: macos-14
+            python: '3.14'
+            lock: requirements-lock.txt
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      QT_QPA_PLATFORM: offscreen
+      ARENA_REC: '0'
+      # read-only checks of the real Win32 / X11 bindings (tests/test_platform_live.py); no keys or clicks
+      ARENA_LIVE_PLATFORM_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb tesseract-ocr libegl1 libxkbcommon-x11-0 libxcb-cursor0
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ${{ matrix.lock }}
+      - name: Unit tests (virtual X display)
+        if: runner.os == 'Linux'
+        env:
+          ARENA_BOT_SETTINGS: ${{ runner.temp }}/settings.json
+          ARENA_BOT_LOCK: ${{ runner.temp }}/bot.lock
+        run: xvfb-run -a python -m unittest discover -s tests -t . -v
+      - name: Unit tests
+        if: runner.os != 'Linux'
+        env:
+          ARENA_BOT_SETTINGS: ${{ runner.temp }}/settings.json
+          ARENA_BOT_LOCK: ${{ runner.temp }}/bot.lock
+        run: python -m unittest discover -s tests -t . -v
+
+  build-windows:
+    name: Windows package
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-lock-windows.txt "pyinstaller>=6.10,<7"
+      - name: Version
+        id: version
+        shell: bash
+        run: python release/pyinstaller/version.py >> "$GITHUB_OUTPUT"
+      - name: PyInstaller
+        run: pyinstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller release/pyinstaller/arena_bot.spec
+      - name: Smoke test (no window)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ARENA_BOT_LOG: '0'
+        run: |
+          $exe = 'dist\pyinstaller\ArenaBot\ArenaBot.exe'
+          $env:ARENA_BOT_REPORT = "$env:RUNNER_TEMP\version.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru -NoNewWindow
+          Get-Content $env:ARENA_BOT_REPORT
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          $env:ARENA_BOT_REPORT = "$env:RUNNER_TEMP\self-check.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru -NoNewWindow
+          Get-Content $env:ARENA_BOT_REPORT
+          exit $p.ExitCode
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Compress-Archive -Path dist\pyinstaller\ArenaBot -DestinationPath "out\Arena-Bot-${{ steps.version.outputs.version }}-Windows-x64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux package
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-lock-linux.txt "pyinstaller>=6.10,<7"
+      - name: Version
+        id: version
+        run: python release/pyinstaller/version.py >> "$GITHUB_OUTPUT"
+      - name: PyInstaller
+        run: pyinstaller --noconfirm --clean --distpath dist/pyinstaller --workpath build/pyinstaller release/pyinstaller/arena_bot.spec
+      - name: Smoke test (no window)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ARENA_BOT_LOG: '0'
+        run: |
+          dist/pyinstaller/ArenaBot/ArenaBot --version
+          dist/pyinstaller/ArenaBot/ArenaBot --self-check
+      - name: Archive
+        run: |
+          mkdir -p out
+          tar -C dist/pyinstaller -czf "out/Arena-Bot-${{ steps.version.outputs.version }}-Linux-x64.tar.gz" ArenaBot
+      - name: AppImage
+        continue-on-error: true
+        run: release/pyinstaller/make_appimage.sh dist/pyinstaller/ArenaBot "${{ steps.version.outputs.version }}" out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out/*
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS app (manual runs only)
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tools
+        run: brew install uv
+      - name: Build
+        run: |
+          release/build_app.sh
+          release/make_release.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/release/*
+          if-no-files-found: error
+
+  release:
+    name: Attach to the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: |
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          awk -v v="$version" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on {print}' CHANGELOG.md > notes.md
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "Arena Bot $version" --notes-file notes.md
+          fi
+          gh release upload "$TAG" assets/* --clobber

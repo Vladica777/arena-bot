@@ -1,4 +1,4 @@
-# Exact versions the 1.0 release was built and tested with (Python 3.14, macOS arm64).
+# Exact versions the macOS release is built and tested with (Python 3.14, macOS arm64). Windows and Linux: requirements-lock-windows.txt, requirements-lock-linux.txt.
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
 pillow==12.3.0
