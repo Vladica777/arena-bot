@@ -21,7 +21,9 @@ search-based planners that decide each move in real time.
 - **Maze planner.** It plans time-indexed safe paths around the moving hazards, picks up
   power-ups, and adapts to the board size and the measured input delay.
 - **Snake planner.** It follows a Hamiltonian cycle with safe shortcuts, plus BFS routing to the
-  food that is accepted only if the snake can still reach its own tail afterwards.
+  food that is accepted only if the snake can still reach its own tail afterwards. It learns the
+  game's speed and the input delay while it plays, times each turn to land on the planned cell,
+  and collects the useful bonus items while avoiding the harmful ones.
 - **Works in Chrome or the installed IQOS CLUB web app.** Chrome tabs and Chrome's installed web
   app (PWA) windows are both recognised as the game window. On Windows, Edge works too; on
   Linux, Chromium and Edge.
@@ -184,7 +186,7 @@ Files the app writes, all outside the app folder:
 
 | What | macOS | Windows | Linux |
 |---|---|---|---|
-| settings (last selected mode) | `~/Library/Application Support/ArenaBot/settings.json` | `%APPDATA%\ArenaBot\settings.json` | `~/.config/arena-bot/settings.json` |
+| settings (last selected mode; `flow_timing.json`: learned Snake timing) | `~/Library/Application Support/ArenaBot/settings.json` | `%APPDATA%\ArenaBot\settings.json` | `~/.config/arena-bot/settings.json` |
 | log directory | `~/Library/Logs/ArenaBot/` | `%LOCALAPPDATA%\ArenaBot\Logs\` | `~/.local/state/arena-bot/` |
 
 The log directory holds the decision recorder (`rec/`, `ARENA_REC=0` disables it), `app.log`
@@ -198,6 +200,8 @@ Environment variables for unusual setups:
 | `ARENA_BROWSERS` | Comma-separated browser identifiers to accept as the game window instead of the defaults (Windows: process names such as `chrome.exe,msedge.exe,brave.exe`; Linux: window classes such as `google-chrome,chromium`). |
 | `ARENA_DISPLAY_SCALE` | Linux: the desktop scale factor (for example `2`) when `Xft.dpi` does not report it. |
 | `ARENA_FORCE_X11` | Linux: `1` uses X11 (XWayland) even in a Wayland session. |
+| `ARENA_FLOW_KEY_HOLD_MS` | Snake: how long each arrow key is held, in ms (default 70; `0` sends an instant tap). |
+| `ARENA_FLOW_TIMING_STORE` | Snake: `0` does not save the learned timing in `flow_timing.json`. |
 
 ## Build from source
 

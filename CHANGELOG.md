@@ -4,9 +4,29 @@ All notable changes to Arena Bot. Versions follow [Semantic Versioning](https://
 
 ## [1.1.0]
 
-Windows and Linux support, through a new platform layer. The macOS app works as in 1.0.0.
+Windows and Linux support, through a new platform layer, and a working Snake mode.
+
+### Fixed
+
+- **Snake mode turns again.** The snake game reads the arrow keys once per animation frame, so
+  1.0.0's instant key taps (key-down and key-up back to back) were usually missed and the snake
+  ran into the wall after a few seconds. Snake keys are now held for 70 ms (about four frames;
+  `ARENA_FLOW_KEY_HOLD_MS` changes it, `0` restores the instant tap). A new key first releases any
+  key still held. This works on all three platforms. Maze keys are unchanged.
+- The decision recorder now also runs in the packaged apps, as documented (it was only active
+  when started from source). `ARENA_REC=0` still turns it off.
+- The recorder works on Python 3.13 (a name clash with `threading.Thread` stopped it from writing).
 
 ### Added
+
+- **Snake timing (snake planner v3).** The bot learns the game's tick and its own key-to-screen
+  latency while it plays, sends each turn at the moment it lands on the planned cell, chains two
+  turns in consecutive cells, and no longer stops input when one turn is missed. Learned values
+  are kept per board size and level in `flow_timing.json` next to the settings file.
+- **Snake items.** Bonus items are recognised from their colour and shape: +10, +50, triple
+  points, the helmet (walls wrap for a while) and scissors are collected when worth the detour
+  and reachable in time; the lightning bolt and the snowflake are avoided. Items no longer make
+  the board recognition give up. Turns next to a wall are sent slightly earlier.
 
 - **Windows 10/11 (x64).** Screen capture with `mss`, window detection with the Win32 API,
   arrow keys sent as hardware scan codes with `SendInput`, per-monitor DPI awareness, and the
@@ -35,6 +55,7 @@ Windows and Linux support, through a new platform layer. The macOS app works as 
   pixel density the recognisers were tuned on (Retina, about two pixels per CSS pixel), and
   the restart-button search margins follow the display scale.
 - The single-instance lock also works on Windows.
+- `flow_facts` (the recorder summary for Snake) reports turn timing and items.
 
 ## [1.0.0]
 
