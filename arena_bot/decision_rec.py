@@ -148,7 +148,7 @@ class _Writer(threading.Thread):
             try:
                 if item is not None:
                     if item[0] == "stop":
-                        self._flush()
+                        self._close_files()
                         return
                     self._handle_item(item)
                     # drain what is queued right now without blocking
@@ -158,7 +158,7 @@ class _Writer(threading.Thread):
                         except queue.Empty:
                             break
                         if item[0] == "stop":
-                            self._flush()
+                            self._close_files()
                             return
                         self._handle_item(item)
                 if time.monotonic() - last_flush >= 1.0:
@@ -167,6 +167,15 @@ class _Writer(threading.Thread):
             except Exception as e:      # never die silently: count and continue
                 self.rec.errors += 1
                 self.rec.last_error = repr(e)[:200]
+
+    def _close_files(self):
+        """Flush and close every open file (on stop; Windows cannot delete or move files still open)."""
+        for f in self.files.values():
+            try:
+                f.close()
+            except Exception:
+                pass
+        self.files = {}
 
     def _flush(self):
         for f in self.files.values():
