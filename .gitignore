@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-*/
+venv/
+env/
+.pytest_cache/
+
+# Build output
+build/
+dist/
+*.app/
+*.dmg
+*.zip
+
+# Local working data (never published)
+builds/
+work/
+artifacts/
+recordings/
+rec/
+*.jsonl
+*.ips
+*.log
+
+# Release tooling caches and maintainer-only scripts
+release/.cache/
+release/.venv-build/
+release/.venv-test/
+release/prep/
+release/assemble.sh
+RELEASE_NOTES_DRAFT.md
+
+# macOS
+.DS_Store
+._*
+assets/ArenaBot.iconset/

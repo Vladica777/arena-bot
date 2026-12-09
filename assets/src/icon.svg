@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Arena Bot app icon (original artwork). 1024 canvas, 824 px tile on the macOS icon grid. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3A3FB0"/>
+      <stop offset="0.55" stop-color="#23266E"/>
+      <stop offset="1" stop-color="#121434"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0.28" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D5D9F6"/>
+    </linearGradient>
+    <radialGradient id="eye" cx="0.4" cy="0.38" r="0.7">
+      <stop offset="0" stop-color="#E6FFB8"/>
+      <stop offset="0.45" stop-color="#A6FF4D"/>
+      <stop offset="1" stop-color="#5FD62A"/>
+    </radialGradient>
+    <clipPath id="tileClip"><rect x="100" y="100" width="824" height="824" rx="184"/></clipPath>
+  </defs>
+
+  <!-- soft shadow -->
+  <rect x="104" y="118" width="816" height="816" rx="184" fill="#000000" opacity="0.18"/>
+  <!-- tile -->
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#tile)"/>
+
+  <g clip-path="url(#tileClip)">
+    <!-- maze walls -->
+    <g fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M190 210 H400"/>
+      <path d="M624 210 H834 V330"/>
+      <path d="M190 210 V330"/>
+      <path d="M190 470 V600"/>
+      <path d="M834 470 V600"/>
+      <path d="M190 834 H360"/>
+      <path d="M664 834 H834 V740"/>
+      <path d="M512 160 V200"/>
+    </g>
+    <!-- planned route -->
+    <g fill="none" stroke="#A6FF4D" stroke-width="30" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M258 780 H420 V724 H604 V780 H704"/>
+    </g>
+    <circle cx="258" cy="780" r="24" fill="#A6FF4D"/>
+    <circle cx="756" cy="780" r="40" fill="none" stroke="#A6FF4D" stroke-width="22"/>
+    <circle cx="756" cy="780" r="12" fill="#A6FF4D"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#sheen)"/>
+  </g>
+
+  <!-- antenna -->
+  <path d="M512 300 V238" stroke="#E4E7FF" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="512" cy="222" r="32" fill="url(#eye)"/>
+  <!-- ears -->
+  <rect x="226" y="410" width="54" height="120" rx="24" fill="#BFC4EC"/>
+  <rect x="744" y="410" width="54" height="120" rx="24" fill="#BFC4EC"/>
+  <!-- head -->
+  <rect x="262" y="296" width="500" height="352" rx="116" fill="url(#head)"/>
+  <!-- visor -->
+  <rect x="314" y="384" width="396" height="176" rx="88" fill="#131535"/>
+  <!-- eyes -->
+  <circle cx="428" cy="472" r="50" fill="url(#eye)"/>
+  <circle cx="596" cy="472" r="50" fill="url(#eye)"/>
+  <circle cx="412" cy="454" r="13" fill="#FFFFFF" opacity="0.85"/>
+  <circle cx="580" cy="454" r="13" fill="#FFFFFF" opacity="0.85"/>
+</svg>
