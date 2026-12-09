@@ -196,10 +196,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          path: assets
+          path: release-assets          # not "assets": the repository has its own assets/ folder
           merge-multiple: true
       - name: Checksums
-        working-directory: assets
+        working-directory: release-assets
         run: |
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
@@ -214,4 +214,4 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --verify-tag --title "Arena Bot $version" --notes-file notes.md
           fi
-          gh release upload "$TAG" assets/* --clobber
+          gh release upload "$TAG" release-assets/* --clobber
