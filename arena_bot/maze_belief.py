@@ -549,12 +549,13 @@ _REDUCE_MOTION: list = []
 
 
 def reduce_motion() -> Optional[bool]:
-    """macOS 'Reduce motion' (Chrome maps it to prefers-reduced-motion), read once, read-only. None = unknown.
-    Measured on this Mac 2026-12-06T20:25:46Z: False."""
+    """The OS 'Reduce motion' setting (Chrome maps it to prefers-reduced-motion), read once, read-only. None =
+    unknown. macOS: Accessibility > Display > Reduce motion; Windows: "Show animations in Windows"; Linux:
+    unknown. See ``platform.reduce_motion``."""
     if not _REDUCE_MOTION:
         try:
-            from AppKit import NSWorkspace
-            _REDUCE_MOTION.append(bool(NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion()))
+            from .platform import reduce_motion as platform_reduce_motion
+            _REDUCE_MOTION.append(platform_reduce_motion())
         except Exception:
             _REDUCE_MOTION.append(None)
     return _REDUCE_MOTION[0]

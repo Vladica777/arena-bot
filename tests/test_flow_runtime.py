@@ -262,7 +262,11 @@ class SettingsAndLockTest(unittest.TestCase):
         # The lock path does not depend on the game: a Maze bot and a Snake bot exclude each other.
         old = os.environ.pop('ARENA_BOT_LOCK', None)
         try:
-            self.assertEqual(default_path(), Path.home() / 'Library' / 'Logs' / 'ArenaBot' / 'bot.lock')
+            if sys.platform == 'darwin':
+                self.assertEqual(default_path(), Path.home() / 'Library' / 'Logs' / 'ArenaBot' / 'bot.lock')
+            else:
+                from arena_bot.platform.paths import log_dir
+                self.assertEqual(default_path(), log_dir() / 'bot.lock')
         finally:
             if old is not None:
                 os.environ['ARENA_BOT_LOCK'] = old

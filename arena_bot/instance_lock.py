@@ -1,7 +1,7 @@
 """Single-instance guard: only one bot process may drive the game at a time.
 
 live finding: two bot GUIs (v16.1 and v16.2) ran on the same Chrome game for 2 h 15 min and fought over the
-keys. A bot now takes an exclusive ``fcntl.flock`` on one lock
+keys. A bot now takes an exclusive ``fcntl.flock`` (Windows: an ``msvcrt.locking`` byte-range lock) on one lock
 file when Start is pressed and releases it on Stop / exit. The kernel drops a flock when its process dies, so a
 crashed bot never leaves a stale lock. The lock file holds the owner's PID (informational only).
 """
@@ -13,17 +13,26 @@ from pathlib import Path
 
 try:
     import fcntl
-except ImportError:              # non-POSIX: no guard (the bot only runs on macOS)
+except ImportError:              # Windows: msvcrt byte-range lock below
     fcntl = None
+try:
+    import msvcrt
+except ImportError:              # POSIX
+    msvcrt = None
+
+from .platform.paths import log_dir
 
 LOCK_ENV = 'ARENA_BOT_LOCK'
+# Windows: the lock is one byte at this offset, so the PID text at offset 0 stays readable by a refused process.
+# Windows drops the byte-range lock when the owning process exits, like flock.
+_WIN_LOCK_OFFSET = 4096
 
 
 def default_path() -> Path:
     env = os.environ.get(LOCK_ENV)
     if env:
         return Path(env)
-    return Path.home() / 'Library' / 'Logs' / 'ArenaBot' / 'bot.lock'
+    return log_dir() / 'bot.lock'
 
 
 class InstanceLock:
@@ -43,7 +52,7 @@ class InstanceLock:
         if self._fd is not None:
             return True
         if fcntl is None:
-            return True
+            return self._acquire_windows() if msvcrt is not None else True
         self.holder = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,9 +78,49 @@ class InstanceLock:
         self._fd = fd
         return True
 
+    def _acquire_windows(self) -> bool:
+        self.holder = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return True              # cannot even create the file: never block Start on a broken log dir
+        try:
+            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                self.holder = os.read(fd, 32).decode('ascii', 'replace').strip() or None
+            except OSError:
+                self.holder = None
+            os.close(fd)
+            return False
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, str(os.getpid()).encode('ascii').ljust(32))
+        except OSError:
+            pass
+        self._fd = fd
+        return True
+
+    def _release_windows(self, fd: int) -> None:
+        try:
+            os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
     def release(self) -> None:
         fd, self._fd = self._fd, None
         if fd is None:
+            return
+        if fcntl is None:
+            self._release_windows(fd)
             return
         try:
             os.ftruncate(fd, 0)

@@ -75,8 +75,8 @@ class FlowHudReader(HudReader):
     def _run_one(self, strip, ts) -> None:
         try:
             if self.reader is None:
-                from .restart_vision import MacTextReader
-                self.reader = MacTextReader()
+                from .platform.ocr import default_text_reader
+                self.reader = default_text_reader()
             got = parse_flow_hud(self.reader.read(strip))
         except Exception:
             self.errors += 1

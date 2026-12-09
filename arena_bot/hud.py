@@ -6,8 +6,8 @@ row of text pills just above the board, inside the capture frame the worker alre
 padded by >= 3 cells per side), so no extra capture is needed.
 
 Hot-path cost: ``offer()`` only checks a clock and, at most once per ``interval_s`` (1 Hz), copies a small
-strip of the frame and hands it to a background thread that runs Apple Vision OCR (``MacTextReader``, its own
-instance: never contends with the restart scanner's lock). ``offer()`` never waits: a strip arriving while the
+strip of the frame and hands it to a background thread that runs the OS's OCR (macOS: Apple Vision
+``MacTextReader``; see ``platform.ocr``), its own instance: never contends with the restart scanner's lock. ``offer()`` never waits: a strip arriving while the
 previous OCR still runs is dropped. ``hints()`` returns the latest validated reading; anything older than
 ``stale_s`` or not confirmed is None. The level number is not shown in the in-game HUD ("Nivel" appears only on
 the game-over dialog), so ``level_hint`` is never set from here.
@@ -120,7 +120,7 @@ def apply_hints(ctrl: Any, hints: dict[str, Any]) -> int:
 
 class HudReader:
     """Background, rate-limited HUD OCR. ``reader``: object with ``read(rgb) -> [TextBox]`` (default: a lazily
-    created MacTextReader on the worker thread). ``threaded=False`` runs OCR inline (tests)."""
+    created ``platform.ocr.default_text_reader()`` on the worker thread). ``threaded=False`` runs OCR inline (tests)."""
 
     def __init__(self, reader: Any = None, *, interval_s: float = 1.0, stale_s: float = 3.0,
                  clock: Any = time.monotonic, threaded: bool = True) -> None:
@@ -199,8 +199,8 @@ class HudReader:
     def _run_one(self, strip: np.ndarray, ts: float) -> None:
         try:
             if self.reader is None:
-                from .restart_vision import MacTextReader
-                self.reader = MacTextReader()
+                from .platform.ocr import default_text_reader
+                self.reader = default_text_reader()
             got = parse_hud(self.reader.read(strip))
         except Exception:
             self.errors += 1

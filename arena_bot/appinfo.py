@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 
+from .platform.paths import settings_dir
+
 APP_NAME = 'Arena Bot'
 APP_VERSION = '1.0'
 MAZE_PLANNER_TAG = 'v16.12'
@@ -22,7 +24,7 @@ def settings_path() -> Path:
     env = os.environ.get(SETTINGS_ENV)
     if env:
         return Path(env)
-    return Path.home() / 'Library' / 'Application Support' / 'ArenaBot' / 'settings.json'
+    return settings_dir() / 'settings.json'
 
 
 def load_settings(path=None) -> dict:

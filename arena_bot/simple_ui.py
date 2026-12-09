@@ -4,7 +4,7 @@
 :class:`arena_bot.app.MainWindow` (profile/preset handling, keyboard intent,
 countdown + Chrome focus, Esc, input guards, no autostart) as hidden internals.
 The visible window holds the game toggle (Maze | Snake, disabled while running,
-remembered in ~/Library/Application Support/ArenaBot/settings.json), the two
+remembered in settings.json, see ``platform.paths``), the two
 fixed-size action buttons Start and Stop, a status line and a muted version
 label. A launcher's ``--profile`` (or ``--game``) picks the game at startup.
 The board view and calibration controls are never shown; the window title
@@ -51,7 +51,7 @@ class SimpleWindow(MainWindow):
         # ``_simple_ready`` is set at the end of this constructor.
         super().__init__()
         self._applying = False
-        try:    # v11: read macOS Reduce Motion once while Stopped (~60 ms AppKit load), never mid-game
+        try:    # v11: read the OS Reduce Motion setting once while Stopped (~60 ms AppKit load on macOS), never mid-game
             from .maze_belief import reduce_motion
             reduce_motion()
         except Exception:

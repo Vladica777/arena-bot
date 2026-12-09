@@ -16,8 +16,8 @@ class _PreparedReader:
     def _prepare(self):
         try:
             import numpy as np
-            from .restart_vision import MacTextReader
-            self.reader=MacTextReader()
+            from .platform.ocr import default_text_reader
+            self.reader=default_text_reader()
             self.reader.read(np.zeros((64,128,3),dtype=np.uint8))
         except Exception as exc:
             self.error=exc
@@ -115,9 +115,10 @@ class RestartAutomation:
 
     def _find(self,io,roi,now):
         if self.detector is None:
-            from .restart_vision import find_game_button,MacTextReader
+            from .restart_vision import find_game_button
+            from .platform.ocr import default_text_reader
             self.detector=find_game_button
-            if self.reader is None:self.reader=MacTextReader()
+            if self.reader is None:self.reader=default_text_reader()
         displays=getattr(io,'displays',lambda:[])()
         # Restrict the quick scan to the known game area. Full-screen fallback
         # additionally requires the game-over heading near the button.

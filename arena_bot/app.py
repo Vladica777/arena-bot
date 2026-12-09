@@ -15,8 +15,9 @@ from .profile import Profile
 from .controller import Controller
 from .dispatch import should_send,cadence_ok,defer_command
 from .vision import VisionConfig, VisionTracker
-from .native import (DesktopIO, InvalidPointError, InvalidROIError, NativeError, NativePermissionError,
+from .native import (InvalidPointError, InvalidROIError, NativeError, NativePermissionError,
                      NativeUnavailableError)
+from .platform import DesktopIO     # this OS's backend class (macOS: native.DesktopIO)
 
 ROOT=Path(__file__).resolve().parent.parent
 _NO_OVERLAY=object()        # publish(): "no overlay update" (display off or non-Maze)
@@ -25,31 +26,37 @@ def qimage(rgb):
     rgb=np.ascontiguousarray(rgb,dtype=np.uint8)
     return QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()
 
-def begin_activity(reason='Arena Vision Bot is playing'):
-    """Opt the running bot out of macOS App Nap/timer throttling.
+def native_rect(rect):
+    """Qt global logical rect (x, y, w, h) -> desktop units of the I/O backend, as ints.
 
-    When every bot window is minimised or covered by Chrome, macOS may nap the
-    process and stretch the worker's short waits. Returns an opaque token for
-    end_activity(), or None where unavailable. Never focuses or changes windows.
-    It never triggers a cold PyObjC import (slow, and racy against the worker's
-    own AppKit import): it acts only once the native layer has loaded Foundation."""
-    Foundation=sys.modules.get('Foundation')
-    if sys.platform!='darwin' or Foundation is None:
-        return None
+    macOS: identical (Qt and Quartz both use points). Windows/X11: the backends use physical pixels while Qt
+    scales each screen by its devicePixelRatio around the screen's top-left corner (which Qt keeps at its
+    native position), so native = origin + (logical - origin) * ratio."""
+    x,y,w,h=(float(v) for v in rect)
+    if sys.platform=='darwin':
+        return (int(round(x)),int(round(y)),int(round(w)),int(round(h)))
     try:
-        options=(getattr(Foundation,'NSActivityUserInitiatedAllowingIdleSystemSleep',0x00EFFFFF)
-                 |getattr(Foundation,'NSActivityLatencyCritical',0xFF00000000))
-        info=Foundation.NSProcessInfo.processInfo()
-        return info,info.beginActivityWithOptions_reason_(options,reason)
+        from PySide6.QtGui import QGuiApplication
+        screen=QGuiApplication.screenAt(QPoint(int(x+w/2),int(y+h/2))) or QGuiApplication.primaryScreen()
+        d=float(screen.devicePixelRatio())
+        g=screen.geometry()
+        ox,oy=float(g.x()),float(g.y())
     except Exception:
-        return None
+        d,ox,oy=1.0,0.0,0.0
+    return (int(round(ox+(x-ox)*d)),int(round(oy+(y-oy)*d)),int(round(w*d)),int(round(h*d)))
+
+def begin_activity(reason='Arena Vision Bot is playing'):
+    """Keep the running bot responsive while it plays: macOS opts out of App Nap/timer throttling (only once
+    the native layer has loaded Foundation, never a cold PyObjC import), Windows keeps the system and display
+    awake with 1 ms timers and no power throttling. Returns an opaque token for end_activity(), or None where
+    unavailable. Never focuses or changes windows. See ``platform.begin_activity``."""
+    from .platform import begin_activity as platform_begin
+    return platform_begin(reason)
 
 def end_activity(token):
     if token is not None:
-        try:
-            token[0].endActivity_(token[1])
-        except Exception:
-            pass
+        from .platform import end_activity as platform_end
+        platform_end(token)
 
 def maze_roi(board,bounds):
     """Capture ROI for a located Maze board (global points): the CV-owned padded
@@ -117,53 +124,14 @@ def target_window(io,window_id=None):
     if own is not None:
         rect=own()
         return (None,tuple(int(round(v)) for v in rect)) if rect else None
-    try:
-        q,appkit=io.quartz,io.appkit
-        front=getattr(io,'frontmost_target_pid',None)
-        if callable(front):
-            pid=front()                      # direct LaunchServices answer (NSWorkspace can lag seconds)
-            if pid is None:
-                return None
-        else:
-            app=appkit.NSWorkspace.sharedWorkspace().frontmostApplication()
-            if app is None or app.bundleIdentifier()!=io.target_bundle:
-                return None
-            pid=int(app.processIdentifier())
-        family=getattr(io,'is_target_pid',None)
-        if not callable(family):
-            family=None
-        def is_target(owner):
-            if owner==pid:
-                return True
-            try:
-                return family is not None and owner>0 and family(owner) is True
-            except Exception:
-                return False
-        opts=q.kCGWindowListOptionOnScreenOnly|q.kCGWindowListExcludeDesktopElements
-        first=None
-        for info in q.CGWindowListCopyWindowInfo(opts,q.kCGNullWindowID) or ():
-            if int(info.get('kCGWindowLayer',0))!=0:
-                continue
-            b=info.get('kCGWindowBounds') or {}
-            w,h=float(b.get('Width',0)),float(b.get('Height',0))
-            if w<2 or h<2:
-                continue
-            if not is_target(int(info.get('kCGWindowOwnerPID',-1))):
-                if first is None:
-                    return None              # another app's window in front of every Chrome window
-                continue
-            if w<TARGET_WINDOW_MIN[0] or h<TARGET_WINDOW_MIN[1]:
-                continue                     # Chrome child bubble/popup above the main window
-            wid=info.get('kCGWindowNumber')
-            wid=int(wid) if wid is not None else None
-            rect=(int(round(float(b.get('X',0)))),int(round(float(b.get('Y',0)))),int(round(w)),int(round(h)))
-            if window_id is None or wid==window_id:
-                return wid,rect
-            if first is None:
-                first=(wid,rect)
-        return first
-    except Exception:
-        return None
+    finder=getattr(io,'find_target_window',None)
+    if callable(finder):              # every desktop backend (platform/*.py) implements it
+        try:
+            return finder(window_id,min_size=TARGET_WINDOW_MIN)
+        except Exception:
+            return None
+    from .platform.macos import quartz_target_window
+    return quartz_target_window(io,window_id,TARGET_WINDOW_MIN)
 
 def front_target_window(io):
     """Global rect (x, y, w, h, points) of the frontmost target (Chrome) window that can hold the board,
@@ -1088,7 +1056,7 @@ class MainWindow(QMainWindow):
         for widget in QApplication.topLevelWidgets():
             if widget.isVisible() and not widget.isMinimized():
                 g=widget.frameGeometry()
-                rects.append((g.x(),g.y(),g.width(),g.height()))
+                rects.append(native_rect((g.x(),g.y(),g.width(),g.height())))
         return rects
     def publish_own_windows(self):
         if getattr(self,'worker',None) is not None:
@@ -1186,8 +1154,9 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(250,self.find_flow)
     def find_flow(self):
         try:
-            screen=QApplication.primaryScreen().geometry()
-            frame=DesktopIO().capture((screen.x(),screen.y(),screen.width(),screen.height()))
+            g=QApplication.primaryScreen().geometry()
+            sx,sy,sw,sh=native_rect((g.x(),g.y(),g.width(),g.height()))
+            frame=DesktopIO().capture((sx,sy,sw,sh))
             if self.kind()=='maze':
                 from .adapters import locate_iqos_maze
                 roi=locate_iqos_maze(frame)
@@ -1197,9 +1166,9 @@ class MainWindow(QMainWindow):
             if roi is None:
                 raise ValueError('No unobstructed board found. Open its board and keep it visible.')
             self.renderer.setCurrentIndex(2 if self.kind()=='maze' else 1)
-            self.profile.roi=[roi[0]+screen.x(),roi[1]+screen.y(),roi[2],roi[3]]
+            self.profile.roi=[roi[0]+sx,roi[1]+sy,roi[2],roi[3]]
             if self.kind()=='maze':
-                self.profile.roi=maze_roi(self.profile.roi,(screen.x(),screen.y(),screen.width(),screen.height()))
+                self.profile.roi=maze_roi(self.profile.roi,(sx,sy,sw,sh))
             self.roi_label.setText(f'Region: {self.profile.roi}')
             self.inspect_frame(DesktopIO().capture(tuple(self.profile.roi),native=True))
         except Exception as exc:
@@ -1210,7 +1179,7 @@ class MainWindow(QMainWindow):
         try:
             screen=QApplication.primaryScreen()
             geom=screen.geometry()
-            frame=DesktopIO().capture((geom.x(),geom.y(),geom.width(),geom.height()))
+            frame=DesktopIO().capture(native_rect((geom.x(),geom.y(),geom.width(),geom.height())))
             self.picker=RegionPicker(frame,geom)
             self.picker.chosen.connect(self.region_chosen)
             self.picker.show()
@@ -1219,6 +1188,7 @@ class MainWindow(QMainWindow):
     def region_chosen(self,roi):
         self.show()
         if roi:
+            roi=list(native_rect(roi))      # picker selection: Qt logical -> desktop units
             self.profile.roi=roi
             self.profile.calibrated=False
             self.roi_label.setText(f'Region: {roi[0]}, {roi[1]} · {roi[2]} × {roi[3]}')

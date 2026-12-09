@@ -24,7 +24,7 @@ a fresh controller + planner), ``<root>/<UTC yyyymmddThhmmssZ>/``:
                 reversal, key deferred, pause/resume (no recognised board), planner errors, recorder stats
   snaps/<event>_<t>/NNN.png  low-res board snapshots (ring buffer of the last RING_S s at SNAP_HZ, kept in
                 memory; written only around events, plus AFTER_S s of aftermath), index.json = [[i, t], ...]
-Root: ``$ARENA_REC_DIR`` or ``~/Library/Logs/ArenaBot/rec``. Old games are pruned so the root stays < MAX_ROOT_MB.
+Root: ``$ARENA_REC_DIR`` or ``<log dir>/rec`` (macOS ``~/Library/Logs/ArenaBot/rec``, see ``platform.paths``). Old games are pruned so the root stays < MAX_ROOT_MB.
 
 Hot path cost: dict building from frozensets only (no numpy except one strided copy per snapshot interval);
 JSON encoding, file IO and PNG encoding run on one background daemon thread.
@@ -105,7 +105,8 @@ def _enabled_dir():
     main = sys.modules.get("__main__")
     name = getattr(getattr(main, "__spec__", None), "name", "") or ""
     if name in ("arena_bot.simple_ui", "arena_bot.app"):
-        return os.path.join(os.path.expanduser("~"), "Library", "Logs", "ArenaBot", "rec")
+        from .platform.paths import log_dir
+        return os.path.join(str(log_dir()), "rec")
     return None
 
 

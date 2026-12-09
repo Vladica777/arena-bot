@@ -114,7 +114,8 @@ class RestartVisionError(RuntimeError):
 
 
 class TextRecognitionUnavailableError(RestartVisionError):
-    """The on-device OCR backend cannot be used (not macOS / PyObjC Vision missing)."""
+    """The on-device OCR backend cannot be used (e.g. PyObjC Vision missing on macOS, no OCR engine
+    installed on Windows/Linux)."""
 
 
 class TextRecognitionError(RestartVisionError):
@@ -825,15 +826,18 @@ class MacTextReader:
             return out
 
 
-_DEFAULT_READER: MacTextReader | None = None
+_DEFAULT_READER: Any = None
 _DEFAULT_READER_LOCK = threading.Lock()
 
 
-def _default_reader() -> MacTextReader:
+def _default_reader() -> Any:
+    """The OS's OCR reader (macOS: :class:`MacTextReader`; see :mod:`arena_bot.platform.ocr`)."""
     global _DEFAULT_READER
     with _DEFAULT_READER_LOCK:
         if _DEFAULT_READER is None:
-            reader = MacTextReader()
-            reader._modules()  # fail fast with a typed error
+            from .platform.ocr import default_text_reader
+            reader = default_text_reader()
+            prepare = getattr(reader, "_modules", None) or reader.ensure
+            prepare()  # fail fast with a typed error
             _DEFAULT_READER = reader
         return _DEFAULT_READER

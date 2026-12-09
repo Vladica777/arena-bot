@@ -1,7 +1,7 @@
 """Turn Snake (IQOS Flow) recordings into a game-facts table.
 
 Usage:
-  python -m arena_bot.flow_facts [REC_DIR ...] [--root ~/Library/Logs/ArenaBot/rec] [--json OUT.json]
+  python -m arena_bot.flow_facts [REC_DIR ...] [--root <log dir>/rec] [--json OUT.json]
 
 Without REC_DIR it reads every game directory under --root whose meta.json has format "flow-rec-1".
 Each fact is printed with its value, the evidence count and its status: "measured (recording)" when the
@@ -210,7 +210,8 @@ def analyse(dirs):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("dirs", nargs="*")
-    ap.add_argument("--root", default=os.path.expanduser("~/Library/Logs/ArenaBot/rec"))
+    from .platform.paths import log_dir
+    ap.add_argument("--root", default=os.path.join(str(log_dir()), "rec"))
     ap.add_argument("--json")
     a = ap.parse_args(argv)
     dirs = [Path(d) for d in a.dirs] or flow_games(Path(a.root))

@@ -14,7 +14,7 @@ Event based, append-only JSON lines, a few lines per minute of play (no per-fram
 
 Written only when enabled: the process main module is the product UI (``arena_bot.simple_ui`` /
 ``arena_bot.app``) or ``ARENA_MAZE_RUNLOG_DIR`` is set (instrumented runners). Tests and offline harnesses
-write nothing. Location: ``$ARENA_MAZE_RUNLOG_DIR`` or ``~/Library/Logs/ArenaBot`` (outside any build), one file
+write nothing. Location: ``$ARENA_MAZE_RUNLOG_DIR`` or the log dir (macOS ``~/Library/Logs/ArenaBot``, outside any build), one file
 per UTC day ``maze-YYYYMMDD.jsonl``, hard cap 20 MB per file. Every error is swallowed: logging can never
 break the controller.
 """
@@ -43,7 +43,8 @@ def runlog_enabled() -> Optional[str]:
     spec = getattr(main, "__spec__", None)
     name = getattr(spec, "name", "") or ""
     if name in ("arena_bot.simple_ui", "arena_bot.app"):
-        return os.path.join(os.path.expanduser("~"), "Library", "Logs", "ArenaBot")
+        from .platform.paths import log_dir
+        return str(log_dir())
     return None
 
 
