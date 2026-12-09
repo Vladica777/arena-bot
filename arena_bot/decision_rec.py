@@ -150,7 +150,7 @@ class _Writer(threading.Thread):
                     if item[0] == "stop":
                         self._flush()
                         return
-                    self._handle(item)
+                    self._handle_item(item)
                     # drain what is queued right now without blocking
                     while True:
                         try:
@@ -160,7 +160,7 @@ class _Writer(threading.Thread):
                         if item[0] == "stop":
                             self._flush()
                             return
-                        self._handle(item)
+                        self._handle_item(item)
                 if time.monotonic() - last_flush >= 1.0:
                     self._flush()
                     last_flush = time.monotonic()
@@ -175,7 +175,7 @@ class _Writer(threading.Thread):
             except Exception:
                 pass
 
-    def _handle(self, item):
+    def _handle_item(self, item):
         kind = item[0]
         if kind == "dir":
             for f in self.files.values():

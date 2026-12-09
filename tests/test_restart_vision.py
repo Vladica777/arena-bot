@@ -541,10 +541,15 @@ class RealVisionOCRTest(unittest.TestCase):
 @unittest.skipIf(_vision_available(), "Vision bridge installed")
 class DefaultReaderUnavailableTest(unittest.TestCase):
     def test_default_reader_raises_typed_error(self):
+        from unittest import mock
+        from arena_bot.platform import ocr
         saved = rv._DEFAULT_READER
         rv._DEFAULT_READER = None
+        # Other OSes may have an OCR engine installed (Windows OCR, Tesseract): simulate none.
+        none = (mock.patch.object(ocr, "default_text_reader", lambda: ocr.FallbackTextReader([]))
+                if sys.platform != "darwin" else contextlib.nullcontext())
         try:
-            with self.assertRaises(TextRecognitionUnavailableError):
+            with none, self.assertRaises(TextRecognitionUnavailableError):
                 find_restart_button(canvas(100, 100))
         finally:
             rv._DEFAULT_READER = saved

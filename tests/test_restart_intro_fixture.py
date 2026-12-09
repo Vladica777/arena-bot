@@ -222,7 +222,7 @@ def _run(kind: str) -> dict:
         harness = Path(tmp) / "harness.js"
         harness.write_text(HARNESS, "utf-8")
         proc = subprocess.run(["node", str(harness), str(PAGES[kind]), kind], capture_output=True,
-                              text=True, timeout=120, cwd=tmp)
+                              text=True, encoding="utf-8", timeout=120, cwd=tmp)
     if proc.returncode != 0:
         raise AssertionError(f"node harness failed for {kind}:\n{proc.stderr}")
     return json.loads(proc.stdout)
