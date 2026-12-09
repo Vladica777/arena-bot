@@ -4,6 +4,7 @@
 backend                   module
 ========================  ===============================================================
 macOS                     :mod:`.macos` (Quartz capture, CGEvent input, Apple Vision OCR)
+Windows                   :mod:`.windows` (mss/GDI capture, Win32 windows, SendInput)
 other systems             not supported yet: a clear error explains it
 ========================  ===============================================================
 
@@ -45,9 +46,13 @@ __all__ = [
 
 
 def backend_name(platform: Optional[str] = None, environ: Optional[dict] = None) -> str:
-    """``"macos"`` or ``"unsupported"``."""
+    """``"macos"``, ``"windows"`` or ``"unsupported"``."""
     plat = platform or sys.platform
-    return "macos" if plat == "darwin" else "unsupported"
+    if plat == "darwin":
+        return "macos"
+    if plat == "win32":
+        return "windows"
+    return "unsupported"
 
 
 class UnsupportedIO:
@@ -58,7 +63,7 @@ class UnsupportedIO:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         from .base import NativeUnavailableError
         raise NativeUnavailableError(
-            f"no desktop backend for this system ({sys.platform!r}); Arena Bot supports macOS")
+            f"no desktop backend for this system ({sys.platform!r}); Arena Bot supports macOS and Windows")
 
 
 def io_class(name: Optional[str] = None) -> type:
@@ -66,6 +71,8 @@ def io_class(name: Optional[str] = None) -> type:
     name = name or backend_name()
     if name == "macos":
         from .macos import DesktopIO as cls
+    elif name == "windows":
+        from .windows import WindowsDesktopIO as cls
     else:
         cls = UnsupportedIO
     return cls
@@ -93,14 +100,16 @@ def _module(name: Optional[str] = None) -> Any:
     name = name or backend_name()
     if name == "macos":
         from . import macos as mod
+    elif name == "windows":
+        from . import windows as mod
     else:
         mod = None
     return mod
 
 
 def begin_activity(reason: str = "Arena Vision Bot is playing") -> Any:
-    """Keep the bot responsive while it plays (macOS: opt out of App Nap). Returns a token for
-    :func:`end_activity` or None."""
+    """Keep the bot responsive while it plays (macOS: opt out of App Nap; Windows: keep the system and
+    display awake, 1 ms timers, no power throttling). Returns a token for :func:`end_activity` or None."""
     mod = _module()
     return None if mod is None else mod.begin_activity(reason)
 

@@ -30,12 +30,21 @@ class BackendSelectionTest(unittest.TestCase):
 
     def test_names(self):
         self.assertEqual(plat.backend_name("darwin"), "macos")
+        self.assertEqual(plat.backend_name("win32"), "windows")
         self.assertEqual(plat.backend_name("sunos5"), "unsupported")
 
     def test_io_classes(self):
+        from arena_bot.platform.windows import WindowsDesktopIO
         self.assertIs(plat.io_class("macos"), macos.DesktopIO)
+        self.assertIs(plat.io_class("windows"), WindowsDesktopIO)
         with self.assertRaises(plat.NativeUnavailableError):
             plat.io_class("unsupported")()
+
+    def test_keep_awake_off_platform_is_a_no_op(self):
+        from arena_bot.platform import windows
+        if sys.platform != "win32":
+            self.assertIsNone(windows.begin_activity())
+        windows.end_activity(None)
 
 
 class PathsTest(unittest.TestCase):
