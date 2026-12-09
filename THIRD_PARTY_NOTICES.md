@@ -25,3 +25,36 @@ libraries inside `Contents/Resources/site-packages/`, and you can replace them w
 of the same versions. Their license texts are in the corresponding `*.dist-info` directories inside
 the bundle. To get the matching source code, use the links above for the versions listed in
 `requirements-lock.txt`.
+
+## Bundled in the Windows and Linux packages
+
+The PyInstaller one-folder packages (`Arena-Bot-<version>-Windows-x64.zip`,
+`Arena-Bot-<version>-Linux-x64.tar.gz`, the AppImage) contain unmodified binary distributions of
+NumPy, OpenCV, Pillow, Qt and PySide6/Shiboken6 (licenses as above, versions in
+`requirements-lock-windows.txt` and `requirements-lock-linux.txt`), plus:
+
+| Component | Package | License | Source |
+|---|---|---|---|
+| CPython 3.13 (python.org build via actions/setup-python) | all | PSF License 2.0 | https://www.python.org/ |
+| PyInstaller bootloader | all | GPL-2.0-or-later with the bootloader exception (the exception allows distributing the bootloader with any program) | https://github.com/pyinstaller/pyinstaller |
+| python-mss | Windows, Linux | MIT | https://github.com/BoboTiG/python-mss |
+| pytesseract | Windows, Linux | Apache-2.0 | https://github.com/madmaze/pytesseract |
+| PyWinRT (winrt-runtime and the winrt-Windows.* packages) | Windows | MIT | https://github.com/pywinrt/pywinrt |
+| python-xlib | Linux | LGPL-2.1-or-later | https://github.com/python-xlib/python-xlib |
+| six | Linux | MIT | https://github.com/benjaminp/six |
+| packaging | all | Apache-2.0 or BSD-2-Clause | https://github.com/pypa/packaging |
+| typing-extensions | Windows | PSF License 2.0 | https://github.com/python/typing_extensions |
+| appimagetool runtime (AppImage only) | Linux | MIT | https://github.com/AppImage/appimagetool |
+
+python-xlib is LGPL. It is pure Python and ships as plain source files in `_internal/Xlib/`, which
+you can replace with your own version. Qt and PySide6 are dynamically linked libraries in
+`_internal/` that you can replace with your own builds of the same versions. License texts are in
+the `*.dist-info` directories inside `_internal/`.
+
+## Used when installed, not bundled
+
+| Component | Used for | License | Source |
+|---|---|---|---|
+| Tesseract OCR | text recognition on Linux, fallback on Windows | Apache-2.0 | https://github.com/tesseract-ocr/tesseract |
+| RapidOCR (rapidocr / rapidocr-onnxruntime) | optional last-resort OCR when installed | Apache-2.0 | https://github.com/RapidAI/RapidOCR |
+| Windows.Media.Ocr | text recognition on Windows (part of Windows) | Windows license | https://learn.microsoft.com/uwp/api/windows.media.ocr |
