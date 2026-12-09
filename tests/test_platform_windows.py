@@ -156,6 +156,14 @@ KEYDOWN = win.KEYEVENTF_SCANCODE | win.KEYEVENTF_EXTENDEDKEY
 KEYUP = KEYDOWN | win.KEYEVENTF_KEYUP
 
 
+def wait_for(cond, timeout=2.0):
+    """Poll ``cond`` until it is true (timer threads can run late on a busy machine)."""
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+
 class StructureTest(unittest.TestCase):
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "x64 layout")
     def test_x64_layout(self):
@@ -258,7 +266,7 @@ class WindowsInputTest(unittest.TestCase):
         self.assertTrue(io.tap(Direction.UP, hold=0.05))
         self.assertEqual(api.sent, [[("key", 0x48, 0x26, KEYDOWN)]])          # key-down only so far
         self.assertEqual(io.held_keys, frozenset({Direction.UP}))
-        time.sleep(0.15)
+        self.assertTrue(wait_for(lambda: len(api.sent) == 2))
         self.assertEqual(api.sent[-1], [("key", 0x48, 0x26, KEYUP)])
         self.assertEqual(io.held_keys, frozenset())
 
@@ -277,7 +285,7 @@ class WindowsInputTest(unittest.TestCase):
         io, api, _ = make()
         io.tap(Direction.DOWN, hold=0.03)
         api.fg = 3
-        time.sleep(0.12)
+        self.assertTrue(wait_for(lambda: len(api.sent) == 2))
         self.assertEqual(api.sent[-1], [("key", 0x50, 0x28, KEYUP)])        # never leave an injected key down
 
     def test_tap_refused_when_not_in_front(self):

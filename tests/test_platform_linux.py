@@ -86,6 +86,14 @@ def make(**kw):
     return io, api
 
 
+def wait_for(cond, timeout=2.0):
+    """Poll ``cond`` until it is true (timer threads can run late on a busy machine)."""
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+
 class SessionTest(unittest.TestCase):
     def test_session_type(self):
         self.assertEqual(linux.session_type({"DISPLAY": ":0"}), "x11")
@@ -171,7 +179,7 @@ class X11InputTest(unittest.TestCase):
         self.assertEqual(api.keys, [[("Left", True)]])
         io.tap(Direction.DOWN, hold=0.05)                      # releases the held key first, one XTEST batch
         self.assertEqual(api.keys[1], [("Left", False), ("Down", True)])
-        time.sleep(0.15)
+        self.assertTrue(wait_for(lambda: len(api.keys) == 3))
         self.assertEqual(api.keys[-1], [("Down", False)])
         self.assertEqual(io.held_keys, frozenset())
 

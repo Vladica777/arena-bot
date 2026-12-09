@@ -153,6 +153,14 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(tm._planned, (6, 5))
 
 
+def wait_for(cond, timeout=2.0):
+    """Poll ``cond`` until it is true (timer threads can run late on a busy machine)."""
+    end = time.monotonic() + timeout
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    return cond()
+
+
 class KeyHoldTests(unittest.TestCase):
     def _io(self):
         io = DesktopIO(quartz=object(), appkit=object(), platform="darwin")
@@ -167,7 +175,7 @@ class KeyHoldTests(unittest.TestCase):
         io, posted = self._io()
         self.assertTrue(io.tap(Direction.UP, hold=0.05))
         self.assertEqual([p[1] for p in posted], [True])        # only the key-down so far
-        time.sleep(0.12)
+        self.assertTrue(wait_for(lambda: len(posted) == 2))
         self.assertEqual([p[1] for p in posted], [True, False])
         self.assertGreaterEqual(posted[1][2] - posted[0][2], 0.045)
         self.assertFalse(io.held_keys)
