@@ -5,7 +5,8 @@ backend                   module
 ========================  ===============================================================
 macOS                     :mod:`.macos` (Quartz capture, CGEvent input, Apple Vision OCR)
 Windows                   :mod:`.windows` (mss/GDI capture, Win32 windows, SendInput)
-other systems             not supported yet: a clear error explains it
+Linux, X11 session        :mod:`.linux` (mss capture, EWMH windows, XTEST input)
+Linux, Wayland session    not supported: a clear error explains the options
 ========================  ===============================================================
 
 The interface every backend implements (``DesktopIO``):
@@ -46,12 +47,16 @@ __all__ = [
 
 
 def backend_name(platform: Optional[str] = None, environ: Optional[dict] = None) -> str:
-    """``"macos"``, ``"windows"`` or ``"unsupported"``."""
+    """``"macos"``, ``"windows"``, ``"x11"``, ``"wayland"`` or ``"unsupported"``."""
     plat = platform or sys.platform
     if plat == "darwin":
         return "macos"
     if plat == "win32":
         return "windows"
+    if plat.startswith("linux") or plat.startswith("freebsd"):
+        from .linux import session_type
+        kind = session_type(environ)
+        return kind if kind in ("x11", "wayland") else "unsupported"
     return "unsupported"
 
 
@@ -63,7 +68,8 @@ class UnsupportedIO:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         from .base import NativeUnavailableError
         raise NativeUnavailableError(
-            f"no desktop backend for this system ({sys.platform!r}); Arena Bot supports macOS and Windows")
+            f"no desktop backend for this system ({sys.platform!r}); Arena Bot supports macOS, Windows "
+            "and Linux with an X11 session (start a graphical session and check $DISPLAY)")
 
 
 def io_class(name: Optional[str] = None) -> type:
@@ -73,6 +79,10 @@ def io_class(name: Optional[str] = None) -> type:
         from .macos import DesktopIO as cls
     elif name == "windows":
         from .windows import WindowsDesktopIO as cls
+    elif name == "x11":
+        from .linux import X11DesktopIO as cls
+    elif name == "wayland":
+        from .linux import WaylandUnavailableIO as cls
     else:
         cls = UnsupportedIO
     return cls
@@ -102,6 +112,8 @@ def _module(name: Optional[str] = None) -> Any:
         from . import macos as mod
     elif name == "windows":
         from . import windows as mod
+    elif name in ("x11", "wayland"):
+        from . import linux as mod
     else:
         mod = None
     return mod

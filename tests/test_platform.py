@@ -31,20 +31,34 @@ class BackendSelectionTest(unittest.TestCase):
     def test_names(self):
         self.assertEqual(plat.backend_name("darwin"), "macos")
         self.assertEqual(plat.backend_name("win32"), "windows")
+        self.assertEqual(plat.backend_name("linux", {"DISPLAY": ":0"}), "x11")
+        self.assertEqual(plat.backend_name("linux", {"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}), "x11")
+        self.assertEqual(plat.backend_name("linux", {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}), "wayland")
+        self.assertEqual(plat.backend_name("linux", {"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":0",
+                                                     "ARENA_FORCE_X11": "1"}), "x11")
+        self.assertEqual(plat.backend_name("linux", {}), "unsupported")
         self.assertEqual(plat.backend_name("sunos5"), "unsupported")
 
     def test_io_classes(self):
+        from arena_bot.platform.linux import WaylandUnavailableIO, X11DesktopIO
         from arena_bot.platform.windows import WindowsDesktopIO
         self.assertIs(plat.io_class("macos"), macos.DesktopIO)
         self.assertIs(plat.io_class("windows"), WindowsDesktopIO)
+        self.assertIs(plat.io_class("x11"), X11DesktopIO)
+        with self.assertRaises(plat.NativeUnavailableError) as cm:
+            plat.io_class("wayland")()
+        self.assertIn("X11", str(cm.exception))
+        self.assertIs(plat.io_class("wayland"), WaylandUnavailableIO)
         with self.assertRaises(plat.NativeUnavailableError):
             plat.io_class("unsupported")()
 
     def test_keep_awake_off_platform_is_a_no_op(self):
-        from arena_bot.platform import windows
+        from arena_bot.platform import linux, windows
         if sys.platform != "win32":
             self.assertIsNone(windows.begin_activity())
+        self.assertIsNone(linux.begin_activity())
         windows.end_activity(None)
+        linux.end_activity(None)
 
 
 class PathsTest(unittest.TestCase):
