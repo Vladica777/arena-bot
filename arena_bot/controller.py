@@ -758,6 +758,7 @@ class Controller:
             it.border.update(frame,now)
         picked=it.update(state,items,now)
         self._flow_picked=tuple(picked)
+        self._flow_len_picked=tuple(picked)     # the score update consumes _flow_picked; the length estimate reads this
         for kind in picked:
             if kind=='speed':
                 self.timing.expect_speed(SPEED_FACTOR,now,EFFECT_S['speed'])
@@ -907,6 +908,8 @@ class Controller:
             self._flow_last_good=(state,now)
             items=self._flow_items_update(state,now)
             self._flow_score_update(state)
+            if self.FLOW_LENGTH_EST:
+                self.flow_length_gap=self._flow_length_update(state,now)
         if t.frozen(now):
             fh=getattr(self,'_flow_freeze_head',None)
             if fh is None:
@@ -928,13 +931,20 @@ class Controller:
                 if fc is not None:
                     plan=self._choose_flow(fc)
                     d1=t.pending_direction
-                    # A chained key equal to the heading still drawn on screen is not sent (dispatch rule);
-                    # the turn is planned again after the first one is acknowledged.
-                    if (plan.direction is not None and plan.direction not in (d1,d1.opposite)
-                            and plan.direction!=state.direction):
+                    # A chained key equal to the heading still drawn on screen (an S) is sent only with FLOW_CHAIN_S
+                    # (as a retry key: the dispatch rule drops a key equal to the drawn heading); otherwise the turn
+                    # is planned again after the first one is acknowledged.
+                    ok,s_turn=self._flow_chain_key(plan.direction,d1,state.direction)
+                    if ok and s_turn and not self._flow_chain_late_ok(fc,d1):
+                        ok=False
+                        self.flow_chain_s_vetoes=getattr(self,'flow_chain_s_vetoes',0)+1
+                    if ok:
                         self.flow_forecast=fc
                         self._flow_chain=(plan.direction,fc.snake[0])
-                        return self._issue(plan,'Chained turn (queued by the game after the first) · '+plan.reason,changed)
+                        if s_turn:
+                            self.flow_chain_s=getattr(self,'flow_chain_s',0)+1
+                        return self._issue(plan,'Chained turn (queued by the game after the first) · '+plan.reason,
+                                           changed,retry=s_turn)
             return Decision(None,"Waiting for visual turn acknowledgement",changed)
         h=t.prepare(now)
         forecast=self._flow_forecast(t.forecast,state,items)
@@ -1000,6 +1010,8 @@ class Controller:
         if fp is not None:
             try:
                 fp.hidden_tail=self._flow_hidden() if self.FLOW_HIDDEN else 0
+                if self.FLOW_LENGTH_EST:
+                    fp.hidden_tail=max(fp.hidden_tail,getattr(self,'flow_length_gap',0))
                 self.flow_hidden_tail=fp.hidden_tail
                 fp.safety=bool(self.FLOW_SAFETY and self._flow_safety(state))
                 items=getattr(self,'flow_items_seen',None) if self.FLOW_ITEMS else None
@@ -1034,6 +1046,78 @@ class Controller:
         if now-getattr(self,'_flow_hud_t',-1e9)<=self.FLOW_INTRO_HUD_S:
             return False
         return len(state.snake)>=self.FLOW_INTRO_LEN
+
+    # v12: a chained second key equal to the heading still drawn (an S: left, down, left - entering an edge row, or
+    # leaving a pocket beside the body) was never queued; it waited for the first turn to show, one tick too late at
+    # 160-180 ms. The game client queues it against the turn in flight (it drops only a key equal to or opposite the
+    # last queued direction), so it is sent as a chained key now. Live: 064043 (131k) died needing exactly this key.
+    # Off by default: in the simulator it costs survival (L1 32.6 -> 28.3 s, long-snake L2 24.3 -> 17.3 s, more wall
+    # deaths), even with the late-landing check below and the S-aware acknowledgement in FlowTiming. A queued key
+    # fires on the game's confirmation of the first turn; when that round trip exceeds a tick it lands a cell late,
+    # and the bot, waiting for the acknowledgement, cannot correct it. The unchained key is timed on the landing seen.
+    FLOW_CHAIN_S=False
+
+    def _flow_chain_key(self,d,d1,drawn):
+        """(send it, it is an S key) for a chained key ``d`` after the pending turn ``d1``, heading ``drawn`` on screen."""
+        if d is None or d in (d1,d1.opposite):
+            return False,False
+        if d!=drawn:
+            return True,False
+        return (True,True) if self.FLOW_CHAIN_S else (False,False)
+
+    @staticmethod
+    def _flow_chain_late_ok(fc,d1):
+        """A chained key that lands one tick late leaves the head one more cell along ``d1``: that cell must be free."""
+        ahead=fc.neighbor(fc.snake[0],d1)
+        return ahead is not None and ahead not in fc.obstacles and ahead not in fc.snake[:-1]
+
+    # v12: tracked length lags the real one (a false shrink, then +5/+6 in one frame when the body is found again: 68
+    # jumps of 3+ in 36 v8-v11 rounds, 3 of 7 trapped deaths). Keep a length estimate (+1 per food reached, halved by
+    # the shrink item, raised to any longer body seen) and plan with the missing segments as hidden tail.
+    FLOW_LENGTH_EST=True
+    FLOW_LENGTH_DECAY_S=3.0     # a deficit that lasts this long is believed (the estimate drops to what is seen)
+
+    def _flow_length_update(self,state,now):
+        if not self.FLOW_LENGTH_EST:
+            self._flow_len_est=None
+            return 0
+        snake=state.snake
+        n=len(snake)
+        head=snake[0] if snake else None
+        est=getattr(self,'_flow_len_est',None)
+        picked,self._flow_len_picked=getattr(self,'_flow_len_picked',()) or (),()
+        level=self._flow_level()
+        last_t=getattr(self,'_flow_len_t',None)
+        self._flow_len_t=now
+        prev_level=getattr(self,'_flow_len_level',None)
+        if (est is None or n<=1 or (level is not None and prev_level is not None and level!=prev_level)
+                or (last_t is not None and now-last_t>self.FLOW_LENGTH_DECAY_S)):
+            # first frame, a fresh snake (a round or level starts at length 1), a new level, or a long gap: start over
+            est=n
+            self._flow_len_short_since=None
+            self._flow_len_head=None
+            self._flow_len_food=frozenset()
+        if level is not None:
+            self._flow_len_level=level
+        ate=(head is not None and head!=getattr(self,'_flow_len_head',None)
+             and head in getattr(self,'_flow_len_food',frozenset()))
+        est+=1 if ate else 0
+        if 'shrink' in picked:
+            est=max(1,est//2)
+        if n>=est:
+            est=n
+            self._flow_len_short_since=None
+        else:
+            since=getattr(self,'_flow_len_short_since',None)
+            if since is None:
+                self._flow_len_short_since=since=now
+            if now-since>self.FLOW_LENGTH_DECAY_S:
+                est=n
+                self._flow_len_short_since=None
+        self._flow_len_est=est
+        self._flow_len_head=head
+        self._flow_len_food=frozenset(state.food)
+        return est-n
 
     # v11: the freeze window is a fixed 5 s guess. Live v9 071927: the snake moved again while the bot still waited
     # ("Frozen (snowflake); waiting") and ran into the wall at length 21 in L2. End the freeze when the head moves.

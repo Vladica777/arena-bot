@@ -88,6 +88,13 @@ SNAKE_START = True          # kill switch for the Snake page heading
 # flat grey board (~100, 100, 100) with cyan sprites. Require it when the Snake heading is the only context.
 SNAKE_ART = True
 
+# The Snake result card has no "Ai rămas fără încercări": it reads "Deși ai obținut un scor bun, nu ai completat
+# nivelul." (or "Ai finalizat nivelul 30, ultimul nivel") above "Începe din nou". In Snake mode a full-window scan
+# accepts those lines as the game-over context, so the restart button is found where Maze finds its own (the whole
+# window) and not only inside the board crop. Maze and the default path are unchanged.
+SNAKE_RESULT_PHRASES = ("nu ai completat nivelul", "ai finalizat nivelul")
+SNAKE_RESULT_CONTEXT = True     # kill switch
+
 _LABEL_TOKENS = tuple(LABEL.split())
 _HEADING_TOKENS = tuple(CONTEXT_HEADING.split())
 _START_TOKENS = tuple(START_LABEL.split())
@@ -714,6 +721,34 @@ def find_start_button(
     ).button
 
 
+def _snake_result_lines(boxes: Sequence[TextBox], min_confidence: float) -> list[Rect]:
+    """Rects of OCR lines holding a Snake result-card phrase (punctuation ignored)."""
+    out = []
+    for b in boxes:
+        if b.confidence < min_confidence:
+            continue
+        words = "".join(ch if ch.isalnum() else " " for ch in normalize_text(b.text)).split()
+        line = " " + " ".join(words) + " "
+        if any(" " + p + " " in line for p in SNAKE_RESULT_PHRASES):
+            out.append(b.rect)
+    return out
+
+
+def _detect_restart(img: np.ndarray, boxes, game: str | None, require_context: bool,
+                    min_confidence: float) -> RestartDetection:
+    det = _detect(img, boxes, _RESTART_SPEC, require_context=require_context, min_confidence=min_confidence)
+    if det.button is not None or not require_context or game != "flow" or not SNAKE_RESULT_CONTEXT:
+        return det
+    if det.reason != "no_context":
+        return det
+    lines = _snake_result_lines(boxes, min_confidence)
+    found = [c for c in det.candidates if _has_context(c, lines)]
+    if len(found) == 1:
+        return RestartDetection(found[0], "ok", (found[0],), det.label_boxes)
+    return RestartDetection(None, "ambiguous" if found else det.reason, tuple(found) or det.candidates,
+                            det.label_boxes)
+
+
 def detect_game_button(
     rgb: Any,
     *,
@@ -725,7 +760,7 @@ def detect_game_button(
     """One OCR read, both detectors. ``require_context`` applies to restart only
     (start always needs its intro heading). Valid buttons of both kinds -> ``"ambiguous"``."""
     img, boxes = _read_boxes(rgb, reader, min_confidence)
-    restart = _detect(img, boxes, _RESTART_SPEC, require_context=require_context, min_confidence=min_confidence)
+    restart = _detect_restart(img, boxes, game, require_context, min_confidence)
     start = _detect_start(img, boxes, game, min_confidence)
     labels = restart.label_boxes + start.label_boxes
     found = [d.button for d in (restart, start) if d.button is not None]

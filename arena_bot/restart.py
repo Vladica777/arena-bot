@@ -119,6 +119,25 @@ def logical_target(button,frame_shape,bounds):
     return (x+cx*bw/w,y+cy*bh/h)
 
 
+# v12: the Snake quick scan searched only the tight board (21x14 cells) plus a few points, while Maze searches its
+# padded capture region (adapters.maze_capture_roi: 30 % of the board size, at least 3 cells, per side). A Snake
+# result card or start card reaching past the board fell through to the 2 s full-window scan, whose restart context
+# ("Ai rămas fără încercări") the Snake card never shows. In Snake mode the quick scan now uses the Maze region rule.
+SNAKE_MAZE_SCAN=True        # kill switch
+SNAKE_COLS=21
+
+
+def scan_roi(roi,display,game):
+    """Board region the quick scan starts from: the Maze padded region for Snake (with SNAKE_MAZE_SCAN), else ``roi``."""
+    if game!='flow' or not SNAKE_MAZE_SCAN:
+        return roi
+    try:
+        from .adapters import maze_capture_roi
+    except ImportError:
+        return roi
+    return tuple(maze_capture_roi(roi,display,cols=SNAKE_COLS))
+
+
 class RestartAutomation:
     def __init__(self,*,enabled=True,reader=None,detector=None,poll_seconds=.5,game=None):
         # game: "flow" (Snake) also accepts the Snake page's "Începe acum" (heading "Premii zilnice garantate")
@@ -144,7 +163,7 @@ class RestartAutomation:
         candidates=[]
         for display in displays:
             dx,dy,dw,dh=map(round,(display.x,display.y,display.width,display.height))
-            rx,ry,rw,rh=roi
+            rx,ry,rw,rh=scan_roi(roi,(dx,dy,dw,dh),self.game)
             x=max(dx,rx-mx);y=max(dy,ry-mt)
             x1=min(dx+dw,rx+rw+mx);y1=min(dy+dh,ry+rh+mb)
             if x1>x and y1>y:

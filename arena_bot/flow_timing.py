@@ -326,12 +326,30 @@ class FlowTiming(InputTiming):
             if ch is not None:
                 self._promote_chain(state, ch)
         elif (moved and pend[0] is not None and ch is not None and heading == ch[0]
-              and state.snake[0] != pend[2]):
+              and state.snake[0] != pend[2] and self._both_turns_seen(prev, state, pend[2], ch[0])):
             self.clear_pending()
             self.acknowledged += 1
             self._chain = None
             self._record_landing(pend[0], pend[1], None, None, arrival, note="chain_both")
         self._maybe_save()
+
+    @staticmethod
+    def _both_turns_seen(prev: GameState, state: GameState, head0, d2: Direction) -> bool:
+        """Both chained turns are visible: the heading is the chained key's direction.
+
+        An S chain (the chained key equals the heading drawn before the first turn) shows that heading before
+        either turn lands; there both turns are visible only once the head has left the straight line it was
+        on when the first key was sent."""
+        if prev is None or _heading(prev) != d2:
+            return True
+        c = head0
+        for _ in range(state.width + state.height):
+            c = state.neighbor(c, d2)
+            if c is None:
+                break
+            if c == state.snake[0]:
+                return False
+        return True
 
     def _add_tick(self, per: float) -> None:
         cur = self._tick
