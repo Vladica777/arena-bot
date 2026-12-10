@@ -25,10 +25,11 @@ search-based planners that decide each move in real time.
   game. The app remembers your last choice.
 - **Maze planner.** It plans time-indexed safe paths around the moving hazards, picks up
   power-ups, and adapts to the board size and the measured input delay.
-- **Snake planner.** It follows a Hamiltonian cycle with safe shortcuts, plus BFS routing to the
-  food that is accepted only if the snake can still reach its own tail afterwards. It learns the
-  game's speed and the input delay while it plays, times each turn to land on the planned cell,
-  and collects the useful bonus items while avoiding the harmful ones.
+- **Snake planner.** It follows a Hamiltonian cycle with safe shortcuts and routes to the food
+  along paths that keep a way back to its own tail. It learns the game's speed and the input delay
+  while it plays and times each turn to land on the planned cell. It plays level after level
+  (barriers from level 2 on), takes the useful bonus items and avoids the harmful ones, and stays
+  out of edge U-turns and dead ends. See [Snake mode](#snake-mode).
 - **Works in Chrome or the installed IQOS CLUB web app.** Chrome tabs and Chrome's installed web
   app (PWA) windows are both recognised as the game window. On Windows, Edge works too; on
   Linux, Chromium and Edge.
@@ -37,11 +38,48 @@ search-based planners that decide each move in real time.
   sleeps or locks, or the board leaves the screen, and resumes when things are back.
 - **Instance lock.** Only one bot can drive the game at a time, so a second copy can't fight the
   first over the keys.
+- **Start and restart buttons.** It presses the game's start button ("Începe acum") and, after a
+  lost round, the restart button ("Începe din nou"), using the OS's text recognition.
 - **Decision recorder.** It keeps a compact local log of each game (board snapshots and decisions)
   so you can check a bad run afterwards. The log is stored in the `rec` folder of the log
-  directory (see [Usage](#usage)) and capped in size. It is never uploaded. Set `ARENA_REC=0` to turn it off.
+  directory (see [Usage](#usage)) and capped in size, with a separate budget for Snake and Maze
+  games. It is never uploaded. Set `ARENA_REC=0` to turn it off.
 - **Low CPU.** Capture is paced to the game's own tick and the planners have a CPU budget, so the
   bot runs comfortably next to the browser.
+
+## Snake mode
+
+The snake game runs on a 21 x 14 board. Each level lasts until its timer runs out; if the snake is
+still alive, the game moves on to the next level by itself, a little faster each time. Live rounds
+on macOS have reached level 5 and about 290,000 points.
+
+**Board.** The bot recognises the head, the body rings, the food, the bonus items and, from level 2
+on, the barriers: dark grey bars of 3-4 cells that kill like a wall. When parts of the snake are
+hidden for a moment (a meal, an item, the edge crossing under the helmet), it rebuilds the body from
+the previous frames instead of giving up on the board.
+
+**Items.**
+
+| Item | Looks like | Effect | What the bot does |
+|---|---|---|---|
+| +10, +50 | purple / orange hexagon | 10 or 50 points | takes it when worth the detour |
+| Triple | red hexagon, "3x" | multiplies the score by 3 | always takes it when it can get there in time |
+| Helmet | teal helmet | walls wrap for a few seconds | takes it; follows the wrap from the board's border colour |
+| Scissors | teal scissors | halves the length | takes it when worth the detour (more so on a crowded board) |
+| Lightning bolt | orange bolt | faster snake | avoids it |
+| Snowflake | orange-red snowflake | the snake stops for a moment | avoids it; resumes steering as soon as the snake moves |
+
+A detour to an item is taken only if the snake, grown by everything it eats on the way, can still
+get back to the food safely.
+
+**How it plays.** It plans a path to the food (or an item) and accepts it only if the snake can
+still reach its own tail afterwards; otherwise it follows its tail. The cell the tail is leaving
+counts as body, as it does in the game. It avoids one-wide U-turns at the edge and turns beside a
+dead end, where a second key would be needed on the very next tick. Each key is held for 70 ms and
+sent at the moment that makes the turn land on the planned cell; the game's tick and the input
+delay are learned while it plays and kept per level in `flow_timing.json`. It presses "Începe acum"
+on the Snake intro card (only when the Snake game art is next to it) and ignores the page's intro
+animation.
 
 ## Screenshots
 

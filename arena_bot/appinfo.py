@@ -8,9 +8,9 @@ from pathlib import Path
 from .platform.paths import settings_dir
 
 APP_NAME = 'Arena Bot'
-APP_VERSION = '1.1.0'
+APP_VERSION = '1.2.0'
 MAZE_PLANNER_TAG = 'v16.12'
-SNAKE_PLANNER_TAG = 'v3'
+SNAKE_PLANNER_TAG = 'v11'
 GAME_LABELS = {'maze': 'Maze', 'flow': 'Snake'}
 SETTINGS_ENV = 'ARENA_BOT_SETTINGS'
 DEFAULT_GAME = 'maze'
