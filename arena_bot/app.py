@@ -58,6 +58,35 @@ def end_activity(token):
         from .platform import end_activity as platform_end
         platform_end(token)
 
+def _loop_prof(worker,frame,t0,t1,t2,t3):
+    """Recorder diagnostics: mean capture / process (vision + decision) / rest-of-loop ms and the loop period,
+    one ``loop_prof`` event per LOOP_PROF_N frames. Never raises."""
+    try:
+        acc=getattr(worker,'_prof',None)
+        if acc is None:
+            acc=worker._prof=[0,0.0,0.0,0.0,None,0.0,None]
+        acc[0]+=1
+        acc[1]+=t1-t0
+        acc[2]+=t2-t1
+        acc[3]+=t3-t2
+        if acc[4] is not None:
+            acc[5]+=t0-acc[4]
+        acc[4]=t0
+        acc[6]=getattr(frame,'shape',None)
+        if acc[0]>=LOOP_PROF_N:
+            from . import decision_rec
+            rec=decision_rec.recorder()
+            n=acc[0]
+            if rec is not None and rec.t0 is not None:
+                rec.event('loop_prof',n=n,capture_ms=round(1000*acc[1]/n,1),process_ms=round(1000*acc[2]/n,1),
+                          rest_ms=round(1000*acc[3]/n,1),period_ms=round(1000*acc[5]/max(1,n-1),1),
+                          frame=list(acc[6][:2]) if acc[6] is not None else None)
+            worker._prof=None
+    except Exception:
+        pass
+
+LOOP_PROF_N=150
+
 def maze_roi(board,bounds):
     """Capture ROI for a located Maze board (global points): the CV-owned padded
     region (adapters.maze_capture_roi), so a later stage whose board grows stays
@@ -739,10 +768,13 @@ class DesktopWorker(QThread):
                     # A stale region (display layout changed) raises InvalidROIError:
                     # the transient handler below pauses and relocates the board.
                     pacer.frame_start(time.monotonic())
+                    _t0=time.perf_counter()
                     frame=(io.capture(tuple(self.profile.roi),native=True)
                            if self.profile.engine.startswith('iqos-') else io.capture(tuple(self.profile.roi)))
                     transient_paused=None       # the screen is capturable again
+                    _t1=time.perf_counter()
                     result=ctrl.process(frame)
+                    _t2=time.perf_counter()
                     self.loops+=1
                     if hud is not None:
                         feed_hud(hud,ctrl,frame)
@@ -789,6 +821,7 @@ class DesktopWorker(QThread):
                             overlay=None
                     message=round_message or result.reason
                     self.publish(frame,result.plan,message+period,overlay)
+                    _loop_prof(self,frame,_t0,_t1,_t2,time.perf_counter())
                     if result.stop:
                         reason=result.reason
                         break
