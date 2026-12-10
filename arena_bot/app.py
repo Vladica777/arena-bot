@@ -288,7 +288,8 @@ def feed_hud(hud,ctrl,frame,now=None):
             rec=decision_rec.recorder()
             if rec is not None and rec.t0 is not None:
                 rec.event('hud',lives=hints.get('lives'),time_left=hints.get('time_left'),
-                          score=hints.get('score'),raw=dict(hud.last_raw),reads=hud.reads,errors=hud.errors)
+                          score=hints.get('score'),raw=dict(hud.last_raw),text=list(getattr(hud,'last_text',[]) or []),
+                          reads=hud.reads,errors=hud.errors)
     except Exception:
         hud.errors+=1
 
