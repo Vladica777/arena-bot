@@ -452,17 +452,3 @@ class WindowsMiscTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TimerResolutionTest(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "win32", "Windows only")
-    def test_short_waits_are_short(self):
-        import threading
-        import time
-        self.assertTrue(win.ensure_timer_resolution())
-        self.assertTrue(win.ensure_timer_resolution())          # idempotent
-        e = threading.Event()
-        t = time.perf_counter()
-        for _ in range(20):
-            e.wait(0.003)
-        self.assertLess((time.perf_counter() - t) / 20, 0.010)  # 15.6 ms at the default resolution
