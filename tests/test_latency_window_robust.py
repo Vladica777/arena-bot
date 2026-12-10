@@ -32,6 +32,14 @@ class RobustWindow(unittest.TestCase):
         self.assertLess(lo, hi)
         self.assertLess(abs(0.5 * (lo + hi) - 330.0), 90.0)                     # near the true latency
 
+    def test_trimmed_window_is_flagged(self):
+        t = _timing(self._live_like())
+        self.assertIsNotNone(t.latency_window_ms)
+        self.assertTrue(t._robust_used)                 # pipelining then keeps a margin and the corner guard
+        t2 = _timing([300.0, 320.0, 340.0, 360.0, 380.0, 400.0])
+        self.assertIsNotNone(t2.latency_window_ms)
+        self.assertFalse(t2._robust_used)
+
     def test_consistent_samples_unchanged(self):
         samples = [300.0, 320.0, 340.0, 360.0, 380.0, 400.0]                       # spread < one tick
         self.assertEqual(_timing(samples).latency_window_ms, _timing(samples, robust=False).latency_window_ms)

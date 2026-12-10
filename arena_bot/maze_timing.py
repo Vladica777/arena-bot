@@ -494,7 +494,9 @@ class MazeInputTiming:
         if self._latency_floor_ms is not None:
             lo = max(lo, self._latency_floor_ms)
         hi = min(self._delay_samples)
+        self._robust_used = False
         if lo >= hi and self.ROBUST_WINDOW and len(samples) >= self.ROBUST_MIN_SAMPLES:
+            self._robust_used = True
             # Jitter wider than one tick (live Windows: send -> visible turn p10/p50/p90 285/412/528 ms on a
             # 173 ms tick) makes the strict max/min window empty, which turned pipelining off for good: the second
             # turn of every 2-cell staircase could only be sent after the first was seen to act, ~1 cell late
@@ -511,6 +513,11 @@ class MazeInputTiming:
         return max(0.0, lo), hi
 
     ROBUST_WINDOW = True        # kill switch: False = strict window only (None when samples spread > 1 tick)
+    # With a trimmed window the true latency can fall outside it (the trimmed tails). Live Windows with the robust
+    # window: 3 of 178 pipelined keys left the player parked at a wall (one at a corner: the follow-up replaced the
+    # pending bend key and the player stopped until a flame caught it). While the window is trimmed, a pipelined key
+    # must arrive ROBUST_PIPE_MARGIN_MS after the pending one acts, and the corner guard (REQ-4b) is on.
+    ROBUST_PIPE_MARGIN_MS = 60.0
     ROBUST_MIN_SAMPLES = 6
     ROBUST_TRIM = 0.25          # fraction of samples dropped at each end
 
@@ -571,7 +578,8 @@ class MazeInputTiming:
         cell = st.player if k == 0 else path[k - 1]
         if st.passable(st.neighbor(cell, direction)):
             return False                          # an overwrite would still turn: not lossy
-        corner = self.PIPELINE_CORNER_GUARD and self._lost_turn_stops(st, path, k, cell)
+        corner = ((self.PIPELINE_CORNER_GUARD or getattr(self, "_robust_used", False))
+                  and self._lost_turn_stops(st, path, k, cell))
         if not corner and not self.order_violations:
             return False
         earliest = now + max(0.0, win[0] - self.PIPELINE_JITTER_MS) / 1000.0
@@ -678,6 +686,9 @@ class MazeInputTiming:
         if win is None:
             return False
         lo, hi = win[0] / 1000.0, win[1] / 1000.0
+        if getattr(self, "_robust_used", False):
+            lo -= self.ROBUST_PIPE_MARGIN_MS / 1000.0
+            hi += self.ROBUST_PIPE_MARGIN_MS / 1000.0
         earliest = now + lo
         times = self._step_times(now, earliest + 1e-6)
         _, _, applied = self._simulate(self._last_state, times,
