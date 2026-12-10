@@ -187,3 +187,33 @@ class BannerAvoid(unittest.TestCase):
         pl, plan = self._plan(True, set())
         pl2, plan2 = self._plan(False, set())
         self.assertEqual(plan.direction, plan2.direction)
+
+
+class NoFlameMagnet(unittest.TestCase):
+    """With no flame on the board a magnet the economy would avoid is chased (NO-FLAME MAGNETS)."""
+
+    def _run(self, on, flames=()):
+        W2, H2 = 21, 15
+        walls = frozenset({(x, y) for x in range(W2) for y in range(H2) if x in (0, W2 - 1) or y in (0, H2 - 1)}
+                          | {(x, y) for x in range(2, W2 - 2, 2) for y in range(2, H2 - 2, 2)})
+        pel = frozenset((x, y) for x in range(10, W2 - 1) for y in range(1, H2 - 1) if (x, y) not in walls) - {(15, 7)}
+        cfg = V14Config()
+        cfg.mag_no_flame = on
+        pl = V14MazePlanner(v14=cfg)
+        st = MazeState(W2, H2, (3, 1), pellets=pel, walls=walls, direction=Direction.RIGHT, timestamp=100.0,
+                       enemies=frozenset(flames), powerups=frozenset({(15, 7)}),
+                       powerup_kinds=frozenset({((15, 7), "magnet")}))
+        return pl, pl.choose(st)
+
+    def test_no_flame_magnet_is_chased(self):
+        pl, plan = self._run(True)
+        self.assertEqual(pl.v14stats["errors"], 0)
+        self.assertIn((15, 7), plan.path)
+
+    def test_economy_kept_with_a_flame(self):
+        pl, plan = self._run(True, flames=((1, 13),))
+        self.assertNotIn((15, 7), plan.path)
+
+    def test_off(self):
+        pl, plan = self._run(False)
+        self.assertNotIn((15, 7), plan.path)

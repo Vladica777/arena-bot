@@ -428,6 +428,12 @@ class V14Config:
     # inside its real life (icon_chase_life_s), with soft survival >= icon_chase_alive (same BFS as DIRECT HUNT).
     # Magnets the economy marks as harmful (negative value) are not chased. [False = off]
     icon_chase: bool = True
+    # NO-FLAME MAGNETS (user: "with no flames left, go straight for the power-ups"). Live Windows, 6 games: with
+    # no flame on the board 77 % of the icons were picked and all 7 that expired after their full life were magnets
+    # the economy avoided (pull > surplus, with a 5.5 s icon cycle assumed vs ~10 s live), each blocking the single
+    # icon slot ~8 s. With no lethal flame the magnet is not avoided for the pull (its pulled dots count toward the
+    # next spawn anyway); the never-clear rule (mag_forbid_dots) still applies. [False = rev10 economy]
+    mag_no_flame: bool = True
     # BANNER AVOID (live Windows, 16 min: 12 of 27 stalls >= 1 s were the player hidden under the top effect pill or
     # the bottom score toast; while farming one game crossed the top pill 7 times in 15 s, ~1.3 s blind each time).
     # Every path cell inside the banner zone (MazeState.occluded) costs banner_pen; diamonds, hunts, flight and
@@ -1298,7 +1304,7 @@ class V14MazePlanner(JunctionMazePlanner):
             if cfg.mag_econ and not dry:
                 dbox = self._dot_box(state, dots, T)
                 for i_, iv_ in list(icons.items()):
-                    if iv_[1] == "magnet":
+                    if iv_[1] == "magnet" and not (cfg.mag_no_flame and n_lethal == 0):
                         x_, y_ = T.cells[i_]
                         waste = cfg.mag_waste_k * dbox(x_ - cfg.mag_box, y_ - cfg.mag_box, x_ + cfg.mag_box,
                                                        y_ + cfg.mag_box)
