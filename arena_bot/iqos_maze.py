@@ -1743,6 +1743,8 @@ class IQOSMazeTracker:
         extra: dict[str, Any] = {}
         if "powerup_kinds" in _STATE_FIELDS:
             extra["powerup_kinds"] = frozenset(self.powerup_kinds.items())
+        if "occluded" in _STATE_FIELDS:
+            extra["occluded"] = frozenset(self.banner_cells)
         if "geometry_epoch" in _STATE_FIELDS:
             # Only as a real dataclass field: dataclasses.replace() downstream
             # (motion tracker) would silently drop an ad-hoc attribute.

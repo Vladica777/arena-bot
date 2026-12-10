@@ -163,3 +163,27 @@ class IconChase(unittest.TestCase):
         self.assertEqual(pl.v14stats["errors"], 0)
         self.assertNotIn((20, 15), plan.path)
         self.assertNotIn((21, 14), plan.path)
+
+
+class BannerAvoid(unittest.TestCase):
+    """Equal routes to a dot: the one that does not pass under the top banner is taken (BANNER AVOID)."""
+
+    def _plan(self, on, banner):
+        cfg = V14Config()
+        cfg.banner_avoid = on
+        pl = V14MazePlanner(v14=cfg)
+        st = MazeState(W, H, (5, 1), pellets=frozenset({(13, 3)}), walls=WALLS, direction=Direction.DOWN,
+                       timestamp=100.0, occluded=frozenset(banner))
+        return pl, pl.choose(st)
+
+    def test_route_avoids_the_banner(self):
+        banner = {(c, r) for c in range(7, 12) for r in (0, 1)}
+        pl, plan = self._plan(True, banner)
+        self.assertEqual(pl.v14stats["errors"], 0)
+        self.assertFalse(set(plan.path) & banner)
+        self.assertEqual(plan.direction, Direction.DOWN)      # without the banner it goes right, through it
+
+    def test_no_banner_no_change(self):
+        pl, plan = self._plan(True, set())
+        pl2, plan2 = self._plan(False, set())
+        self.assertEqual(plan.direction, plan2.direction)

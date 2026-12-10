@@ -65,6 +65,9 @@ class MazeState:
     # the accepted cell grid changes; None when the recognizer does not set it.
     # Part of Controller's geometry key; ignored by planning.
     geometry_epoch: Any = None
+    # Cells currently read through an edge banner (effect-label pill at the top centre / score toast at the bottom
+    # centre): the player is hidden there, so no key can be timed. Planners may avoid them; never a threat.
+    occluded: frozenset = field(default_factory=frozenset)
 
     @property
     def snake(self) -> tuple[Cell, ...]:
