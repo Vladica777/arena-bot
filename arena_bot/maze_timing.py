@@ -494,9 +494,25 @@ class MazeInputTiming:
         if self._latency_floor_ms is not None:
             lo = max(lo, self._latency_floor_ms)
         hi = min(self._delay_samples)
+        if lo >= hi and self.ROBUST_WINDOW and len(samples) >= self.ROBUST_MIN_SAMPLES:
+            # Jitter wider than one tick (live Windows: send -> visible turn p10/p50/p90 285/412/528 ms on a
+            # 173 ms tick) makes the strict max/min window empty, which turned pipelining off for good: the second
+            # turn of every 2-cell staircase could only be sent after the first was seen to act, ~1 cell late
+            # (265 of 430 missed turns came exactly 2 cells after the previous turn). Trim the extreme samples.
+            lows = sorted((s - tick) if b is None else b for s, b in zip(samples, los))
+            highs = sorted(samples)
+            k = int(len(samples) * self.ROBUST_TRIM)
+            lo = lows[-1 - k]
+            if self._latency_floor_ms is not None:
+                lo = max(lo, self._latency_floor_ms)
+            hi = highs[k]
         if lo >= hi:
             return None
         return max(0.0, lo), hi
+
+    ROBUST_WINDOW = True        # kill switch: False = strict window only (None when samples spread > 1 tick)
+    ROBUST_MIN_SAMPLES = 6
+    ROBUST_TRIM = 0.25          # fraction of samples dropped at each end
 
     # Delivery jitter the pipelining order guard must tolerate (FRESH-REQ-4):
     # the reviewer's supported key range 60-160 ms (evidence bound ~158 ms).
