@@ -1,14 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Arena Bot icon, simplified for 16-32 px: no maze lines or route, larger features. -->
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#3A3FB0"/>
-      <stop offset="1" stop-color="#16184A"/>
-    </linearGradient>
-  </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#tile)"/>
-  <rect x="176" y="268" width="672" height="500" rx="156" fill="#F4F5FF"/>
-  <rect x="246" y="384" width="532" height="268" rx="134" fill="#131535"/>
-  <circle cx="392" cy="518" r="84" fill="#A6FF4D"/>
-  <circle cx="632" cy="518" r="84" fill="#A6FF4D"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <!-- Arena Bot icon, hinted for 16 and 32 px: the same S route on a 5 x 5 grid of 2 px cells,
+       snapped to whole pixels with square ends. -->
+  <rect x="1" y="1" width="14" height="14" rx="3.5" fill="#18191C" shape-rendering="geometricPrecision"/>
+  <path d="M3 3 H13 V5 H5 V7 H13 V13 H7 V11 H11 V9 H3 Z" fill="#F2EDE3"/>
+  <rect x="3" y="11" width="2" height="2" fill="#FF5A2E"/>
 </svg>
