@@ -77,9 +77,11 @@ still reach its own tail afterwards; otherwise it follows its tail. The cell the
 counts as body, as it does in the game. It avoids one-wide U-turns at the edge and turns beside a
 dead end, where a second key would be needed on the very next tick. Each key is held for 70 ms and
 sent at the moment that makes the turn land on the planned cell; the game's tick and the input
-delay are learned while it plays and kept per level in `flow_timing.json`. It presses "Începe acum"
-on the Snake intro card (only when the Snake game art is next to it) and ignores the page's intro
-animation.
+delay are learned while it plays and kept per level in `flow_timing.json`. It keeps its own count
+of the snake's length, so a tail hidden for a moment is still planned around. It presses "Începe
+acum" on the Snake intro card (only when the Snake game art is next to it) and "Începe din nou" on
+the result card after a lost round, searching for both the way it does in Maze mode, and it ignores
+the page's intro animation.
 
 ## Screenshots
 

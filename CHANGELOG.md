@@ -4,7 +4,7 @@ All notable changes to Arena Bot. Versions follow [Semantic Versioning](https://
 
 ## [1.2.0]
 
-A much stronger Snake mode (snake planner v11): it now plays level after level, with barriers,
+A much stronger Snake mode (snake planner v12): it now plays level after level, with barriers,
 recognises every bonus item, and avoids the traps that ended most rounds in 1.1.0. In live rounds
 on macOS it has reached level 5 and about 290,000 points. Windows and Linux use the same code but
 have still not been tested on a live game. Maze play is unchanged.
@@ -16,10 +16,15 @@ have still not been tested on a live game. Maze play is unchanged.
   cells. 1.1.0 took every level-2 board for an overlay and stopped steering; the bars are now
   recognised as walls and the bot keeps playing through the level changes. The learned timing is
   kept per level, because the game speeds up from level to level.
-- **The Snake start button.** The Snake page shows an intro card ("Premii zilnice garantate") with
-  an **"Începe acum"** button before the game starts. The bot now presses it in Snake mode, and only
-  when the Snake game art is next to the card (another game's page uses the same card). It works
-  with the text recognition of every OS. Maze mode is unchanged.
+- **Snake start and retry buttons, found like in Maze mode.** The Snake page shows an intro card
+  ("Premii zilnice garantate") with an **"Începe acum"** button before the game starts. The bot now
+  presses it in Snake mode, and only when the Snake game art is next to the card (another game's
+  page uses the same card). After a lost round, the Snake result card ("... nu ai completat
+  nivelul." above **"Începe din nou"**) is recognised anywhere in the window, as the Maze card
+  is, and the quick search around the board covers the same padded area as in Maze mode, so a
+  card reaching past the board is found within half a second. It works with the text recognition
+  of every OS (on Linux, Tesseract now also reads dark labels on light buttons). Maze mode is
+  unchanged.
 - **Per-game recording retention.** Snake and Maze recordings each get their own budget (1.5 GB
   each, 300 MB for anything else), so a night of Snake no longer deletes your Maze recordings.
   The oldest games of that type go first, the game being recorded is never deleted. It works in
@@ -42,6 +47,9 @@ have still not been tested on a live game. Maze play is unchanged.
   crossing under the helmet), the full body is rebuilt from the previous frames instead of being
   dropped. Rings next to the body that belong to a coiled tail are counted as body, not food.
   The board was unreadable 23 % of the time in 1.1.0 and about 3 % now.
+- **Length estimate.** The bot keeps its own count of the snake's length (one more per meal,
+  halved by the scissors) and, when the visible body is shorter, plans as if the missing part of
+  the tail were still there, so it no longer steers on a body shorter than the real one.
 
 ### Fixed
 
