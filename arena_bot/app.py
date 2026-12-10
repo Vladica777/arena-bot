@@ -66,7 +66,14 @@ def maze_roi(board,bounds):
         from .adapters import maze_capture_roi
     except ImportError:
         return list(board)
-    return [int(v) for v in maze_capture_roi(board,bounds)]
+    return [int(v) for v in maze_capture_roi(board,bounds,margin=MAZE_ROI_MARGIN,min_cells=MAZE_ROI_MIN_CELLS)]
+
+# Capture padding around the Maze board. Every captured pixel goes through the recogniser each frame; the 30 %
+# per-side padding (2.6x the board area) kept Windows frames at ~83 ms. 3.5 cells per side keeps the HUD row
+# (pills ~1.9 cells above the board, strip up to 3.1) and a later board growing from 21 to 25 columns (2 cells
+# per side) inside the capture with ~25 % fewer pixels. MAZE_ROI_MARGIN=0.30, MAZE_ROI_MIN_CELLS=3 = previous rule.
+MAZE_ROI_MARGIN=0.0
+MAZE_ROI_MIN_CELLS=3.5
 
 # speed hunt idle wait + loop pacing: Qt-free module (unit tests import it without PySide6).
 from .pacing import LOOP_IDLE_S, LOOP_IDLE_FAST_S, loop_idle_s, LoopPacer  # noqa: F401
