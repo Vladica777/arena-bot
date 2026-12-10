@@ -513,6 +513,8 @@ class Controller:
 
     def _process_observation(self,observation,now,frame=None):
         self._now=now
+        if self.kind=='flow':
+            self._flow_frame=frame
         self._bend_plan=None        # bracket info is valid only for this frame's decision
         self._presend_plan=None
         self._chain_plan=None
@@ -521,6 +523,10 @@ class Controller:
         state = observation.state
         self.state = state
         if state is None:
+            if self.kind=='flow' and self.FLOW_BLIND and self._flow_v2():
+                blind=self._flow_blind(observation,now)
+                if blind is not None:
+                    return blind
             transient=observation.reason.startswith(('orphan_body_ring','snake_snap','length_drop','temporal_jump','player not found','ambiguous player'))
             if self.transient_grace and self.last_snake and transient:
                 if self.uncertain_since is None:
@@ -529,6 +535,9 @@ class Controller:
                     return Decision(None,'Waiting for sprite transition; no input sent')
             return Decision(None,observation.reason,stop=True)
         self.uncertain_since=None
+        if self.kind=='flow' and self.FLOW_INTRO_GUARD and self._flow_intro(state,now):
+            self.flow_intro_frames=getattr(self,'flow_intro_frames',0)+1
+            return Decision(None,'Intro animation (no game HUD); no input sent')
         maze=self.kind=='maze'
         if maze:
             grid=self._geometry_key(state)
@@ -741,11 +750,21 @@ class Controller:
         it=getattr(self,'flow_item_tracker',None)
         if it is None:
             it=self.flow_item_tracker=ItemTracker()
-        for kind in it.update(state,items,now):
+        frame=getattr(self,'_flow_frame',None)
+        if frame is not None:
+            from .flow_items import ShieldBorder
+            if it.border is None:
+                it.border=ShieldBorder()
+            it.border.update(frame,now)
+        picked=it.update(state,items,now)
+        self._flow_picked=tuple(picked)
+        for kind in picked:
             if kind=='speed':
                 self.timing.expect_speed(SPEED_FACTOR,now,EFFECT_S['speed'])
             elif kind=='freeze':
                 self.timing.expect_freeze(now,EFFECT_S['freeze'])
+        from .flow_items import planning_items
+        items=planning_items(state,items,it,now)
         self.flow_items_seen=items
         return items
 
@@ -772,7 +791,107 @@ class Controller:
         lv=hint.get('level') if isinstance(hint,dict) else None
         return lv if isinstance(lv,int) and 0<lv<100 else None
 
-    def _flow_v2_decide(self,state,now,changed):
+    # v4: dead reckoning while the board is briefly not recognised (item spawn after a meal, broken body
+    # chain). Live v3 lost the board 23 % of the time and 23 of 58 deaths had a blind last second; v3 sent
+    # nothing then (a 90 ms grace, then a stop and a fresh controller with an unknown tick phase).
+    FLOW_BLIND=True
+    FLOW_BLIND_MAX_S=1.0
+    FLOW_BLIND_REASONS=('length_drop','unexplained_sprite','snake_ambiguous','snake_snap','orphan_body_ring',
+                        'temporal_jump','unknown_cyan_blob','food_conflict','food_off_grid','too_many_food')
+
+    def _flow_blind(self,observation,now):
+        """Decision from the last recognised state and the learned tick phase, or None (old behaviour).
+
+        The timing model counts the cells a key sent now still needs from the last seen head, so the
+        normal plan works from the last state. A turn still pending whose landing tick is over is taken
+        as landed at its planned cell."""
+        last=getattr(self,'_flow_last_good',None)
+        reason=(getattr(observation,'reason','') or '')
+        if last is None or not reason.startswith(self.FLOW_BLIND_REASONS):
+            return None
+        st,seen=last
+        t=self.timing
+        if now-seen>self.FLOW_BLIND_MAX_S or not getattr(t,'phase_known',False) or t.frozen(now):
+            return None
+        if t.pending:
+            st0=st
+            st=self._flow_assume_landed(st,now)
+            if st is None:
+                self.state=last[0]
+                return Decision(None,'Blind; waiting for the pending turn',False)
+            if self.FLOW_BLIND_UNION:
+                st=self._flow_conservative(st0,st)
+        self.state=st
+        self.flow_blind_frames=getattr(self,'flow_blind_frames',0)+1
+        dec=self._flow_v2_decide(st,now,False,blind=True)
+        if dec.stop:
+            return Decision(None,'Blind · '+dec.reason,False)
+        return replace(dec,reason='Blind · '+dec.reason)
+
+    # v6: blind plans keep every cell of the last seen body occupied (a meal during the gap grows the snake,
+    # so the tail cells the forecast drops may still be body).
+    FLOW_BLIND_UNION=True
+
+    def _flow_conservative(self,state,forecast):
+        from dataclasses import replace as _replace
+        extra=set(state.snake)-set(forecast.snake)
+        if not extra:
+            return forecast
+        return _replace(forecast,obstacles=frozenset(forecast.obstacles)|extra,
+                        food=frozenset(forecast.food)-extra)
+
+    # v7: an item the forecast head passes over grows the snake like food (all but scissors), so the tail
+    # stays where it is (live v5 202835: the plan counted on the tail cell the +10 kept occupied).
+    FLOW_ITEM_GROWTH=True
+
+    def _flow_forecast(self,fn,state,items):
+        from dataclasses import replace as _replace
+        grow=frozenset(c for c,k in (items or {}).items() if k!='shrink' and c not in state.snake) \
+            if self.FLOW_ITEM_GROWTH and self.FLOW_ITEMS else frozenset()
+        if not grow:
+            return fn(state)
+        fc=fn(_replace(state,food=frozenset(state.food)|grow))
+        if fc is None:
+            return None
+        return _replace(fc,food=frozenset(c for c in fc.food if c in state.food))
+
+    def _flow_assume_landed(self,st,now):
+        """State after the pending turn, assumed landed at its planned cell, once its landing tick is over."""
+        t=self.timing
+        planned=getattr(t,'_planned',None);d=t.pending_direction;a0=getattr(t,'_arrival',None)
+        if planned is None or d is None or a0 is None or getattr(t,'_chain',None) is not None:
+            return None
+        T=(t.tick_ms or 190.0)/1000.0
+        head=st.snake[0];heading=st.direction
+        k=None;c=head
+        for i in range(0,12):
+            if c==planned:
+                k=i;break
+            c=st.neighbor(c,heading)
+            if c is None:
+                break
+        if k is None:
+            return None
+        # the snapshot after the turn cell arrives at a0+(k+1)T; wait one more tick for a late landing
+        if now<a0+(k+2)*T:
+            return None
+        from .planner import advance as _adv
+        cur=st;pending=0
+        for _ in range(k):
+            res=_adv(cur,heading,growth=1,pending=pending)
+            if res is None:
+                return None
+            body,pending,ate=res
+            cur=replace(cur,snake=body,food=cur.food-{body[0]} if ate else cur.food)
+        t.clear_pending()
+        t._planned=t._planned_k=None
+        t._arrival=a0+k*T          # the visible head is now the turn cell
+        cur=replace(cur,direction=d)
+        self._flow_last_good=(cur,now)
+        self.flow_blind_assumed=getattr(self,'flow_blind_assumed',0)+1
+        return cur
+
+    def _flow_v2_decide(self,state,now,changed,blind=False):
         """Snake v2: plan on every frame from the cell where a key sent now lands, time the send."""
         if not changed and self.last_change is not None and now-self.last_change>self.stale_timeout:
             return Decision(None,"Board stopped moving; input stopped",stop=True)
@@ -782,14 +901,30 @@ class Controller:
                 self.period=elapsed if self.period is None else self.period*.75+elapsed*.25
             self.last_snake,self.last_change=state.snake,now
         t=self.timing
-        items=self._flow_items_update(state,now)
+        if blind:
+            items=getattr(self,'flow_items_seen',None) or {}
+        else:
+            self._flow_last_good=(state,now)
+            items=self._flow_items_update(state,now)
+            self._flow_score_update(state)
         if t.frozen(now):
-            self.last_change=now       # a frozen snake is not a stopped board
-            return Decision(None,'Frozen (snowflake); waiting',changed)
+            fh=getattr(self,'_flow_freeze_head',None)
+            if fh is None:
+                self._flow_freeze_head=fh=state.snake[0]
+            if self.FLOW_FREEZE_MOVE and state.snake[0]!=fh:
+                # v11: the snake moves again before the assumed 5 s: the freeze is over; plan again at once
+                t.end_freeze(now)
+                self.flow_freeze_early_end=getattr(self,'flow_freeze_early_end',0)+1
+            else:
+                self.last_change=now       # a frozen snake is not a stopped board
+                return Decision(None,'Frozen (snowflake); waiting',changed)
+        self._flow_freeze_head=None
         state=self._flow_plan_state(state,items,now)
         if t.pending:
             if self.FLOW_CHAIN and t.chain_ready(now):
-                fc=t.chain_forecast(state)
+                fc=self._flow_forecast(t.chain_forecast,state,items)
+                if fc is not None and blind and self.FLOW_BLIND_UNION:
+                    fc=self._flow_conservative(state,fc)
                 if fc is not None:
                     plan=self._choose_flow(fc)
                     d1=t.pending_direction
@@ -802,14 +937,16 @@ class Controller:
                         return self._issue(plan,'Chained turn (queued by the game after the first) · '+plan.reason,changed)
             return Decision(None,"Waiting for visual turn acknowledgement",changed)
         h=t.prepare(now)
-        forecast=t.forecast(state)
+        forecast=self._flow_forecast(t.forecast,state,items)
         if forecast is None and h>0 and self.FLOW_WALL_MARGIN:
             # The next cell is fatal straight ahead: a late key is still the only chance; plan the turn
             # where a key sent now most likely lands rather than sending nothing.
             t.last_horizon=h-1
-            forecast=t.forecast(state)
+            forecast=self._flow_forecast(t.forecast,state,items)
         if forecast is None:
             return Decision(None,"No safe position inside estimated input-delay horizon",changed,True)
+        if blind and self.FLOW_BLIND_UNION:
+            forecast=self._flow_conservative(state,forecast)
         self.flow_forecast=forecast
         plan=self._choose_flow(forecast)
         if plan.direction is None:
@@ -821,11 +958,37 @@ class Controller:
         if self.FLOW_WALL_MARGIN:
             ahead=forecast.neighbor(forecast.snake[0],heading)
             wall=ahead is None or ahead in forecast.obstacles or ahead in forecast.snake[:-1]
-        if t.should_wait(now,wall_ahead=wall):
+        early=self.FLOW_EARLY_MARGIN and self._flow_early_fatal(forecast,heading,plan.direction)
+        if early:
+            self.flow_early_margin=getattr(self,'flow_early_margin',0)+1
+        if t.should_wait(now,wall_ahead=wall,early_fatal=early) if early else t.should_wait(now,wall_ahead=wall):
             self.flow_timed_waits=getattr(self,'flow_timed_waits',0)+1
-            return Decision(None,f'Turn timed for {forecast.snake[0]} (slack {t.last_slack_ms:.0f} ms)',changed)
+            sl=t.last_slack_ms
+            return Decision(None,f'Turn timed for {forecast.snake[0]} '+(f'(slack {sl:.0f} ms)' if sl is not None
+                                                                         else '(waiting for the tick phase)'),changed)
         self._flow_planned=forecast.snake[0]
         return self._issue(plan,plan.reason,changed)
+    # v9: a turn that lands one cell early (the cell before the planned one) into a barrier, wall or the body
+    # kills; aim the key later then. Sim, level 2: all traced barrier deaths were turns landing one cell early.
+    # Off by default: the live v8 rounds had no barrier death and early landings are ~1 % of turns (late ones
+    # ~7-13 %), so the evidence is the simulator's only.
+    FLOW_EARLY_MARGIN=False
+
+    @staticmethod
+    def _flow_early_fatal(forecast,heading,turn):
+        if turn is None or not forecast.snake:
+            return False
+        head=forecast.snake[0]
+        prev=forecast.snake[1] if len(forecast.snake)>1 else None
+        if prev is None or forecast.neighbor(prev,heading)!=head:
+            return False
+        bad=set(forecast.obstacles)|set(forecast.snake[2:-1])
+        cell=forecast.neighbor(prev,turn)
+        if cell is None or cell in bad:
+            return True
+        # one more cell: the correcting turn after an early landing cannot land before it
+        nxt=forecast.neighbor(cell,turn)
+        return nxt is None or nxt in bad
     flow_forecast=None          # the (forecast) state the last Flow plan was made from (recorder)
     flow_planner_errors=0
 
@@ -836,6 +999,9 @@ class Controller:
         fp=self.flow_planner
         if fp is not None:
             try:
+                fp.hidden_tail=self._flow_hidden() if self.FLOW_HIDDEN else 0
+                self.flow_hidden_tail=fp.hidden_tail
+                fp.safety=bool(self.FLOW_SAFETY and self._flow_safety(state))
                 items=getattr(self,'flow_items_seen',None) if self.FLOW_ITEMS else None
                 if items:
                     plan=self._choose_flow_item(fp,state,items)
@@ -844,7 +1010,90 @@ class Controller:
                 return fp.choose(state)
             except Exception:
                 self.flow_planner_errors+=1
+            finally:
+                fp.hidden_tail=0
+                fp.safety=False
         return choose_move(state)
+
+    # v10: the Snake page's intro animation is a recognisable board (a 9-long snake ending at (13,5)); v8/v9 played
+    # it and logged fake rounds. A long snake while the working HUD reader shows no score, timer or level (and
+    # showed none in the last FLOW_INTRO_HUD_S) is the animation: send nothing. A real round starts at length 1.
+    FLOW_INTRO_GUARD=True
+    FLOW_INTRO_LEN=6
+    FLOW_INTRO_HUD_S=10.0
+
+    def _flow_intro(self,state,now):
+        hint=getattr(self,'flow_hud_hint',None) or {}
+        if not isinstance(hint,dict):
+            return False
+        if any(hint.get(k) is not None for k in ('score','time_left','level')):
+            self._flow_hud_t=now
+            return False
+        if not hint.get('hud_live'):
+            return False            # no working HUD reader: never block on its silence
+        if now-getattr(self,'_flow_hud_t',-1e9)<=self.FLOW_INTRO_HUD_S:
+            return False
+        return len(state.snake)>=self.FLOW_INTRO_LEN
+
+    # v11: the freeze window is a fixed 5 s guess. Live v9 071927: the snake moved again while the bot still waited
+    # ("Frozen (snowflake); waiting") and ran into the wall at length 21 in L2. End the freeze when the head moves.
+    FLOW_FREEZE_MOVE=True
+
+    # v11: an item detour is planned with the item as the only food, so the virtual snake did not grow when the path
+    # crossed the real food: one cell too short. Live v8 061855 (L2, length 17): the shield detour ate the food on the
+    # way, then turned into a pocket that the one-shorter body could have left. Replay the path with the real food.
+    FLOW_ITEM_GROWTH=True
+
+    def _flow_item_path_safe(self,fp,state,cell,plan):
+        from .planner import _grid_of,_replay,_is_safe
+        path=tuple(plan.path or ())
+        if not path:
+            return True
+        grid=_grid_of(state)
+        food=frozenset(state.food)|{cell}
+        sim=_replay(grid,tuple(state.snake),getattr(fp,'_p0',0),food,path,getattr(fp,'growth',1))
+        return sim is not None and _is_safe(grid,*sim,getattr(fp,'growth',1))
+
+    # v10 safety mode: from level SAFETY_LEVEL on, or with a body of SAFETY_LEN or more, a meal must leave room
+    # (FlowPlanner.SAFE_AREA_K x length reachable after it); otherwise follow the tail. Live v8: 4 of 17 deaths
+    # were "no legal moves" at length 17-22 in L2-L4, including the 131k round; L3/L4 is where triples compound.
+    # Off by default: in the simulator it never changed a decision (L1 and L3, 100 seeds each), so nothing backs it.
+    FLOW_SAFETY=False
+    FLOW_SAFETY_LEVEL=3
+    FLOW_SAFETY_LEN=16
+
+    def _flow_safety(self,state):
+        lv=self._flow_level() or 1
+        return lv>=self.FLOW_SAFETY_LEVEL or len(state.snake)>=self.FLOW_SAFETY_LEN
+
+    # v9: rings next to the tracked body that are not part of it are segments of a longer body (a coil the
+    # tracker could not order). Count them; the planner keeps the tracked tail occupied that many ticks longer.
+    FLOW_HIDDEN=True
+
+    def _flow_hidden(self):
+        det=getattr(self.tracker,'last_detection',None)
+        st=self.state
+        rings=getattr(det,'rings',None) if det is not None else None
+        if not rings or st is None or not st.snake:
+            return 0
+        body=set(st.snake)
+        food=set(st.food)
+        cells=set()
+        for rg in rings:
+            try:
+                c=(int(round(rg.u)),int(round(rg.v)))
+            except Exception:
+                continue
+            if c not in body and c not in food and 0<=c[0]<st.width and 0<=c[1]<st.height:
+                cells.add(c)
+        # rings connected to the body through other rings (4-neighbourhood)
+        near=set();frontier=list(body)
+        while frontier:
+            x,y=frontier.pop()
+            for c in ((x+1,y),(x-1,y),(x,y+1),(x,y-1)):
+                if c in cells and c not in near:
+                    near.add(c);frontier.append(c)
+        return len(near)
 
     def _choose_flow_item(self,fp,state,items):
         """Detour to a bonus item when its points per move beat the food and the path is tail-safe."""
@@ -852,15 +1101,80 @@ class Controller:
         from .flow_items import choose_target
         dist=_bfs_dist(state)
         tick=(self.timing.tick_ms or 190.0)/1000.0 if self.timing is not None else 0.19
-        tgt=choose_target(state,items,getattr(self,'flow_item_tracker',None),self._now or 0.0,tick,dist.get)
+        tgt=choose_target(state,items,getattr(self,'flow_item_tracker',None),self._now or 0.0,tick,dist.get,
+                          score=self._flow_score())
         if tgt is None:
             return None
         cell,kind,value,moves=tgt
-        plan=fp.choose(_replace(state,food=frozenset([cell]),obstacles=frozenset(state.obstacles)-{cell}))
+        item_plan=getattr(fp,'choose_item',None)
+        if item_plan is not None:
+            plan=item_plan(state,cell)
+        else:
+            plan=fp.choose(_replace(state,food=frozenset([cell]),obstacles=frozenset(state.obstacles)-{cell}))
         if plan.direction is None or getattr(fp,'last_mode',None) not in ('food','ham','ham_shortcut'):
+            return None
+        if self.FLOW_ITEM_GROWTH and not self._flow_item_path_safe(fp,state,cell,plan):
+            self.flow_item_unsafe=getattr(self,'flow_item_unsafe',0)+1
+            return None
+        from . import flow_items as _fi
+        must=kind=='triple' and _fi.TRIPLE_MUST_TAKE
+        if self.FLOW_ITEM_ROUTE_BACK and not must and not self._flow_route_back(fp,state,cell,plan):
             return None
         self.flow_item_target=(cell,kind)
         return _replace(plan,reason=f'item {kind} at {cell} ({moves} moves, value {value:g}) · '+plan.reason)
+
+    def _flow_score_update(self,state):
+        """Running score estimate (used when the HUD has no reading): +1 per food, item values, x3 triple."""
+        prev=getattr(self,'_flow_prev_food',None)
+        est=getattr(self,'flow_score_est',0) or 0
+        if prev and state.snake and state.snake[0] in prev:
+            est+=1
+        for kind in getattr(self,'_flow_picked',()) or ():
+            est=est*3 if kind=='triple' else est+{'extra10':10,'extra50':50}.get(kind,1)
+        self._flow_picked=()
+        self.flow_score_est=est
+        self._flow_prev_food=frozenset(state.food)
+
+    FLOW_ITEM_ROUTE_BACK=True   # v4: an item detour must leave a tail-safe path to the food after the item
+
+    def _flow_score(self):
+        """Current score: the HUD reading when there is one, else the running estimate."""
+        hint=getattr(self,'flow_hud_hint',None) or {}
+        sc=hint.get('score') if isinstance(hint,dict) else None
+        if isinstance(sc,int) and sc>=0:
+            return sc
+        return getattr(self,'flow_score_est',None)
+
+    def _flow_route_back(self,fp,state,cell,plan):
+        """After walking the planned path to the item, a tail-safe plan to the real food must exist."""
+        from dataclasses import replace as _replace
+        from .planner import advance as _adv
+        food=frozenset(state.food)
+        if not food or not plan.path or plan.path[-1]!=cell:
+            return True
+        cur=state;pending=0
+        for c in plan.path:
+            d=None
+            for dd in Direction:
+                if cur.neighbor(cur.snake[0],dd)==c:
+                    d=dd;break
+            if d is None:
+                return True             # wrap or an odd path: keep the v3 check only
+            res=_adv(_replace(cur,food=frozenset([cell])),d,growth=1,pending=pending)
+            if res is None:
+                return False
+            body,pending,ate=res
+            cur=_replace(cur,snake=body,direction=d)
+        after=_replace(cur,food=food-set(cur.snake),obstacles=frozenset(state.obstacles)-{cell})
+        if not after.food:
+            return True
+        mode0=getattr(fp,'last_mode',None);detail0=getattr(fp,'last_detail','');cands0=list(getattr(fp,'last_candidates',[]) or [])
+        try:
+            back=fp.choose(after)
+            ok=back.direction is not None and getattr(fp,'last_mode',None) in ('food','ham','ham_shortcut')
+        finally:
+            fp.last_mode,fp.last_detail,fp.last_candidates=mode0,detail0,cands0
+        return ok
 
     def _missed_turn(self,state,prev_obs,now):
         """Decision after the pending key provably missed its planned turn, else None.

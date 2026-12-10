@@ -79,6 +79,15 @@ START_LABEL = "incepe acum"
 # absent until there is real evidence of it; generic "Exploreaza" is not enough.
 START_CONTEXT_HEADINGS = ("exploreaza iqos maze", "exploreaza iqos flow")
 
+# The Snake page has no "Explorează" heading: its intro card reads "IQOS Arena / Premii zilnice garantate" above
+# "Începe acum" (game code: FlowDaily card, targetAction "IQOS Arena Flow Game - Start"). Accepted only when the
+# caller says the bot plays Snake (``game="flow"``); the Maze path is unchanged.
+SNAKE_START_HEADINGS = ("premii zilnice garantate", "iqos arena premii zilnice garantate")
+SNAKE_START = True          # kill switch for the Snake page heading
+# The sort game's page has the same heading and button. The Snake page shows the game art next to the card: a
+# flat grey board (~100, 100, 100) with cyan sprites. Require it when the Snake heading is the only context.
+SNAKE_ART = True
+
 _LABEL_TOKENS = tuple(LABEL.split())
 _HEADING_TOKENS = tuple(CONTEXT_HEADING.split())
 _START_TOKENS = tuple(START_LABEL.split())
@@ -367,6 +376,45 @@ class _ButtonSpec:
 
 _RESTART_SPEC = _ButtonSpec(_LABEL_TOKENS, _label_tokenizer, (_HEADING_TOKENS,))
 _START_SPEC = _ButtonSpec(_START_TOKENS, _start_tokenizer, _START_HEADING_TOKENS)
+_SNAKE_START_SPEC = _ButtonSpec(_START_TOKENS, _start_tokenizer,
+                                _START_HEADING_TOKENS + tuple(tuple(h.split()) for h in SNAKE_START_HEADINGS))
+
+
+def _start_spec(game: str | None) -> _ButtonSpec:
+    return _SNAKE_START_SPEC if (game == "flow" and SNAKE_START) else _START_SPEC
+
+
+def _snake_art(img: np.ndarray, button: "RestartButton") -> bool:
+    """A flat grey board-like panel with cyan sprites, at least 5 pill heights on each side, anywhere in frame."""
+    ph = max(8.0, float(button.rect[3]))
+    step = max(1, int(ph // 6))
+    a = img[::step, ::step].astype(np.int16)
+    mx, mn = a.max(-1), a.min(-1)
+    grey = ((mx - mn) <= 8) & (mx >= 85) & (mx <= 125)
+    if not grey.any():
+        return False
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(grey.astype(np.uint8), connectivity=4)
+    need = 5.0 * ph / step
+    for i in range(1, n):
+        x, y, w, h, area = stats[i]
+        if w < need or h < need or area < 0.6 * w * h:
+            continue
+        crop = img[y * step:(y + h) * step, x * step:(x + w) * step].astype(np.int16)
+        cyan = (crop[..., 2] - crop[..., 0] > 40) & (crop[..., 1] - crop[..., 0] > 40)
+        if int(cyan.sum()) >= 20:
+            return True
+    return False
+
+
+def _detect_start(img: np.ndarray, boxes, game: str | None, min_confidence: float) -> RestartDetection:
+    spec = _start_spec(game)
+    det = _detect(img, boxes, spec, require_context=True, min_confidence=min_confidence)
+    if det.button is None or spec is _START_SPEC or not SNAKE_ART:
+        return det
+    plain = _detect(img, boxes, _START_SPEC, require_context=True, min_confidence=min_confidence)
+    if plain.button is not None or _snake_art(img, det.button):
+        return det
+    return RestartDetection(None, "no_snake_art", det.candidates, det.label_boxes)
 
 
 # ----------------------------------------------------------------------------- pill check
@@ -639,11 +687,12 @@ def detect_start_button(
     reader: TextReader | None = None,
     require_context: bool = True,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    game: str | None = None,
 ) -> RestartDetection:
     """Like :func:`find_start_button` but also explains a miss (for logs/UI)."""
     _require_start_context(require_context)
     img, boxes = _read_boxes(rgb, reader, min_confidence)
-    return _detect(img, boxes, _START_SPEC, require_context=True, min_confidence=min_confidence)
+    return _detect_start(img, boxes, game, min_confidence)
 
 
 def find_start_button(
@@ -652,6 +701,7 @@ def find_start_button(
     reader: TextReader | None = None,
     require_context: bool = True,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    game: str | None = None,
 ) -> RestartButton | None:
     """Return the unique intro "Începe acum" button in ``rgb`` (pixel coords) or ``None``.
 
@@ -660,7 +710,7 @@ def find_start_button(
     raises :class:`ValueError`. ``button.text`` is the matched OCR label.
     """
     return detect_start_button(
-        rgb, reader=reader, require_context=require_context, min_confidence=min_confidence
+        rgb, reader=reader, require_context=require_context, min_confidence=min_confidence, game=game
     ).button
 
 
@@ -670,12 +720,13 @@ def detect_game_button(
     reader: TextReader | None = None,
     require_context: bool = True,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    game: str | None = None,
 ) -> RestartDetection:
     """One OCR read, both detectors. ``require_context`` applies to restart only
     (start always needs its intro heading). Valid buttons of both kinds -> ``"ambiguous"``."""
     img, boxes = _read_boxes(rgb, reader, min_confidence)
     restart = _detect(img, boxes, _RESTART_SPEC, require_context=require_context, min_confidence=min_confidence)
-    start = _detect(img, boxes, _START_SPEC, require_context=True, min_confidence=min_confidence)
+    start = _detect_start(img, boxes, game, min_confidence)
     labels = restart.label_boxes + start.label_boxes
     found = [d.button for d in (restart, start) if d.button is not None]
     if "ambiguous" in (restart.reason, start.reason) or len(found) > 1:
@@ -694,13 +745,14 @@ def find_game_button(
     reader: TextReader | None = None,
     require_context: bool = True,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    game: str | None = None,
 ) -> RestartButton | None:
     """Unique restart *or* start button from a single OCR read, else ``None``.
 
     Use :func:`button_kind` on the result to pick the matching retry budget.
     """
     return detect_game_button(
-        rgb, reader=reader, require_context=require_context, min_confidence=min_confidence
+        rgb, reader=reader, require_context=require_context, min_confidence=min_confidence, game=game
     ).button
 
 

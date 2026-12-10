@@ -67,6 +67,8 @@ class TickTests(unittest.TestCase):
 class LeadTests(unittest.TestCase):
     def test_horizon_and_slack_from_phase(self):
         tm = FlowTiming(use_store=False, seed_tick_ms=200, seed_latency_ms=100)
+        tm.AIM_V4 = False                          # the v3 aim (v4 aim: test_flow_v4.py)
+        tm.OPEN_AIM = False  # the centre aim (v7 aim: test_flow_v7.py)
         tm._tick = 200.0
         tm._arrival = 10.0                         # snapshot with the visible head arrived at t=10
         h = tm.prepare(10.16)                      # key at +160 ms lands on the first arrival >= 10.26 -> 10.4

@@ -33,6 +33,7 @@ import time
 
 FORMAT = "flow-rec-1"
 KEYFRAME_S = 1.0
+LEVEL_EVENTS = True        # v8: "level_change" and "barriers" events (level 2+ boards)
 SPEED_EVERY = 20          # cells between "speed" events
 _HD = {"up": "u", "down": "d", "left": "l", "right": "r"}
 _OPP = {"up": "down", "down": "up", "left": "right", "right": "left"}
@@ -82,6 +83,8 @@ class FlowRecorder:
         self.board_lost = None
         self.geometry_n = 0
         self.max_len = 0
+        self.level = None           # v8: last HUD level seen with a recognised board
+        self.barriers = None        # v8: barrier cells of the current level
 
     # ------------------------------------------------------------------ tick
     def tick(self, ctl, observation, now, frame, decision, cms):
@@ -147,6 +150,7 @@ class FlowRecorder:
                 r["pg"] = round(float(det.progress), 2)
             except Exception:
                 pass
+        self._level_events(ctl, det, r, snake)
         reason = getattr(observation, "reason", "ok")
         if reason not in ("ok", "confirmed frame"):
             r["rs"] = str(reason)[:40]
@@ -227,6 +231,35 @@ class FlowRecorder:
         rec.pending = r
         rec.cur_state = state
         self.prev_snake, self.prev_food, self.prev_obs, self.prev_wh = snake, food, obs, wh
+
+    # ------------------------------------------------------------------ v8 levels
+    def _level_events(self, ctl, det, r, snake):
+        """Log a level change (HUD "Nivel" with a recognised board) and each new barrier layout. Never raises."""
+        if not LEVEL_EVENTS:
+            return
+        rec = self.rec
+        try:
+            lv_fn = getattr(ctl, "_flow_level", None)
+            lv = lv_fn() if callable(lv_fn) else None
+            bars = tuple(sorted(tuple(c) for c in (getattr(det, "barriers", ()) or ())))
+            if lv is not None and lv != self.level:
+                tm = getattr(ctl, "timing", None)
+                hint = getattr(ctl, "flow_hud_hint", None) or {}
+                if self.level is not None and lv > self.level:     # a new round's stale HUD read is not a change
+                    rec.event("level_change", frm=self.level, to=lv, score=hint.get("score"),
+                              time_left=hint.get("time_left"), len=len(snake), head=list(snake[0]) if snake else None,
+                              barriers=[list(c) for c in bars],
+                              timing_key=getattr(tm, "board_key", None),
+                              seeded_from=getattr(tm, "_seeded_from", None),
+                              tick_seed=round(float(getattr(tm, "seed_tick_ms", 0) or 0), 1) or None)
+                self.level = lv
+                r["lv"] = lv
+            if bars != self.barriers:
+                if bars or self.barriers:
+                    rec.event("barriers", level=self.level, cells=[list(c) for c in bars])
+                self.barriers = bars
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------ derived events
     def _events(self, state, snake, food, obs, det, frame, mono, hd):

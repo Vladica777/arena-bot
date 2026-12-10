@@ -124,8 +124,23 @@ class IQOSFlowConfig:
     classify_items: bool = True             # v3: recognise items; stray rings/cyan become obstacles
     unknown_min_area: float = 0.06          # coloured non-cyan blob size that counts
     overlay_area: float = 2.5               # unknown blob bigger than this = overlay -> fail
+    # v8: level 2+ boards carry barriers: dark grey bars of 3-4 cells (2.8-3.7 cell areas, over overlay_area).
+    # Live v6: 17 of 18 rounds that finished level 1 then lost level 2 because every frame was an "overlay".
+    barrier_walls: bool = True              # a grey cell-aligned blob is a wall run, not an overlay
+    barrier_max_cells: int = 24             # bigger grey blobs stay overlays (dark dialog, fade)
+    barrier_cell_fill: float = 0.4          # a barrier cell is at least this full
+    barrier_outside: float = 0.2            # blob share allowed outside its barrier cells (v7 night: 12.4 % once)
     max_work_pitch: float | None = None     # e.g. 32: block-average bigger captures (faster, coarser angles)
     max_head_step: int | None = 3           # cells per frame before a jump needs confirmation
+    # v5 body continuity: when the body chain breaks (length_drop, snake_snap, snake_ambiguous, cyan excess),
+    # rebuild the body from the previous frame and the head's motion, if the rings cover the rebuilt body.
+    continuity: bool = True
+    continuity_cover: float = 0.8           # share of rebuilt body cells (tail tip excluded) with a ring on them
+    continuity_ring_tol: float = 0.62       # ring centre within this of a cell centre (cells, per axis)
+    continuity_max_excess: float = 1.2      # cyan excess (pitch^2) still worth a continuity attempt
+    continuity_union: bool = True           # v6: cells of the previous body the rebuilt one left stay occupied
+    continuity_wrap: bool = True            # v7: the head may cross an edge (helmet); live v5 lost 2 bodies there
+    coil_food: bool = True                  # v9: a rebuilt frame never takes a coiled body ring for new food
     stale_after: float | None = 2.0
 
     def __post_init__(self) -> None:
@@ -212,6 +227,7 @@ class FlowDetection:
     head_direction: Direction | None = None
     progress: float = 0.0      # head offset from its cell centre along the direction, in cells
     unknown_boxes: tuple[tuple[int, int, int, int], ...] = ()   # image px, exclusive ends
+    barriers: tuple[Cell, ...] = ()        # v8: cells of recognised barrier bars (level 2+)
     cyan_excess: float = 0.0   # cyan area not explained by head + rings, in pitch^2
     items: tuple = ()          # ((cell, kind), ...) recognised bonus items / barriers (see flow_items)
 
@@ -530,6 +546,20 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
     unknown: list[Sprite] = []
     unknown_boxes: list[tuple[int, int, int, int]] = []
     overlay = False
+    barriers: list[Cell] = []
+    if cfg.barrier_walls and other.any():
+        # v8: barrier runs first, so an item next to a bar stays its own sprite and the bar no "overlay"
+        barriers, bar_mask = _barrier_pass(other, sub, wgrid, (cx0, cy0), cfg, pitch)
+        if barriers:
+            other &= ~bar_mask
+            for cu, cv in barriers:
+                px0, py0 = wgrid.to_px(cu - 0.5, cv - 0.5)
+                px1, py1 = wgrid.to_px(cu + 0.5, cv + 0.5)
+                unknown.append(sprite("barrier", (px0 + px1) / 2 - cx0, (py0 + py1) / 2 - cy0,
+                                      int(pitch * pitch)))
+                # one box per cell: assemble() blocks exactly the bar cells
+                unknown_boxes.append((int(round(px0 * f)), int(round(py0 * f)),
+                                      int(round(px1 * f)), int(round(py1 * f))))
     if other.any():
         lab, n, boxes = label_components(dilate(other, 1) & fg, 8, boxes=True)
         for i, (bx0, by0, bx1, by1, area) in enumerate(boxes, start=1):
@@ -558,7 +588,7 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
             fx1, fy1 = min(rgb.shape[1], int(round(px1))), min(rgb.shape[0], int(round(py1)))
             if fx1 - fx0 < 3 or fy1 - fy0 < 3:
                 continue
-            kind, _feat = classify_patch(rgb[fy0:fy1, fx0:fx1], cfg.background)
+            kind = "barrier" if sp.kind == "barrier" else classify_patch(rgb[fy0:fy1, fx0:fx1], cfg.background)[0]
             if any(c == (cu, cv) for c, _ in items):
                 continue
             items.append(((cu, cv), kind))
@@ -629,7 +659,7 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
     explained = len(heads) * cfg.head_sprite_area + len(rings) * cfg.ring_sprite_area
     det = FlowDetection(roi, (grid.px, grid.py), heads[0] if len(heads) == 1 else None,
                         tuple(rings), tuple(unknown), unknown_boxes=tuple(unknown_boxes),
-                        cyan_excess=cyan_area - explained, items=tuple(items))
+                        cyan_excess=cyan_area - explained, items=tuple(items), barriers=tuple(barriers))
     if big_blob:
         raise FlowError("unknown_cyan_blob", det)
     if not heads:
@@ -645,6 +675,51 @@ def detect(rgb_in: Any, cfg: IQOSFlowConfig | None = None) -> FlowDetection:
         det = replace(det, items=tuple(det.items) + tuple((c, "unknown") for c in extra
                                                           if all(c != ic for ic, _ in det.items)))
     return det
+
+
+def _barrier_pass(other: np.ndarray, sub: np.ndarray, wgrid: "_Grid", origin: tuple[int, int],
+                  cfg: IQOSFlowConfig, pitch: float) -> tuple[list[Cell], np.ndarray]:
+    """Barrier cells (level 2+) among the non-cyan pixels, and the pixel mask to drop from ``other``.
+
+    The game draws a barrier as one dark grey tile per cell (rounded caps at the ends of a run), so a barrier
+    component is grey, dark, fills whole cells and is one cell thick. Overlays (level banner with its dark
+    centre, result dialog, fade) fail one of those tests and still raise ``overlay_or_unknown_large``.
+    """
+    r, g, b = sub[..., 0], sub[..., 1], sub[..., 2]
+    mx = np.maximum(np.maximum(r, g), b)
+    mn = np.minimum(np.minimum(r, g), b)
+    grey = other & (mx - mn < 25) & (mx < max(cfg.background) - 20)
+    drop = np.zeros_like(other)
+    cells: list[Cell] = []
+    if not grey.any():
+        return cells, drop
+    lab, n, boxes = label_components(grey, 8, boxes=True)
+    need = cfg.barrier_cell_fill * pitch * pitch
+    for i, (bx0, by0, bx1, by1, area) in enumerate(boxes, start=1):
+        if area < need:
+            continue
+        ys, xs = np.nonzero(lab[by0:by1, bx0:bx1] == i)
+        u = (xs + bx0 + origin[0] + 0.5 - wgrid.gx) / wgrid.px - 0.5
+        v = (ys + by0 + origin[1] + 0.5 - wgrid.gy) / wgrid.py - 0.5
+        counts: dict[Cell, int] = {}
+        for c in zip(np.rint(u).astype(int).tolist(), np.rint(v).astype(int).tolist()):
+            counts[c] = counts.get(c, 0) + 1
+        run = {c for c, k in counts.items() if k >= need
+               and 0 <= c[0] < (cfg.cols or 0) and 0 <= c[1] < (cfg.rows or 0)}
+        if not run or len(run) > cfg.barrier_max_cells:
+            continue
+        if area - sum(counts[c] for c in run) > cfg.barrier_outside * area:
+            continue
+        if any((x + 1, y) in run and (x, y + 1) in run and (x + 1, y + 1) in run for x, y in run):
+            continue                          # a filled 2x2 block: not a one-cell-thick run
+        for cu, cv in sorted(run):
+            px0, py0 = wgrid.to_px(cu - 0.5, cv - 0.5)
+            px1, py1 = wgrid.to_px(cu + 0.5, cv + 0.5)
+            sx0, sy0 = max(0, int(px0) - origin[0] - 1), max(0, int(py0) - origin[1] - 1)
+            sx1, sy1 = int(math.ceil(px1)) - origin[0] + 1, int(math.ceil(py1)) - origin[1] + 1
+            drop[sy0:sy1, sx0:sx1] = True
+            cells.append((cu, cv))
+    return sorted(set(cells)), drop & other
 
 
 def _far_cyan_cells(cyan: np.ndarray, sprites: list, sprite, pitch: float, cfg: IQOSFlowConfig):
@@ -971,6 +1046,9 @@ class IQOSFlowTracker:
             det = recognize(rgb, cfg, self._food_hint)
         except FlowError as exc:
             self.last_detection = exc.detection
+            rebuilt = self._continue(exc.detection, exc.reason, ts)
+            if rebuilt is not None:
+                return rebuilt
             return Observation(None, exc.reason, None)
         self.last_detection = det
         assert cfg.cols is not None and cfg.rows is not None
@@ -999,6 +1077,15 @@ class IQOSFlowTracker:
                     abs(state.snake[0][0] - pend.snake[0][0]) + abs(state.snake[0][1] - pend.snake[0][1])
                     <= cfg.max_head_step * (self._frame - self._pending_frame)
                     and len(state.snake) >= len(pend.snake))
+                W, H = cfg.cols, cfg.rows
+                dxw = abs(state.snake[0][0] - self._last.snake[0][0])
+                dyw = abs(state.snake[0][1] - self._last.snake[0][1])
+                wrap_jump = min(dxw, W - dxw) + min(dyw, H - dyw)
+                across = cfg.continuity_wrap and jump > allowed and wrap_jump <= 2
+                if not confirmed and ((shrunk and jump <= allowed) or across):
+                    rebuilt = self._continue(det, "length_drop", ts)
+                    if rebuilt is not None:
+                        return rebuilt
                 if not confirmed:
                     self._pending, self._pending_frame = state, self._frame
                     return Observation(None, f"temporal_jump:{jump}" if jump > allowed else "length_drop",
@@ -1008,6 +1095,153 @@ class IQOSFlowTracker:
         self._pending = None
         self._food_hint = set(det.food)
         return Observation(state, reason, labels)
+
+
+    # ------------------------------------------------------------------ v5 body continuity
+    CONTINUITY_REASONS = ("length_drop", "snake_snap", "snake_ambiguous", "unexplained_sprite",
+                          "orphan_body_ring", "food_conflict", "food_off_grid", "too_many_food")
+
+    def _continue(self, det: FlowDetection | None, reason: str, ts: float) -> Observation | None:
+        """Observation rebuilt from the previous state and this frame's head and rings, or None."""
+        cfg = self.config
+        last = self._last
+        if (not cfg.continuity or det is None or det.head is None or last is None or not last.snake
+                or not reason.startswith(self.CONTINUITY_REASONS) or self._frame - self._last_frame > 4):
+            return None
+        if reason.startswith("unexplained_sprite") and det.cyan_excess > cfg.continuity_max_excess:
+            return None
+        built = rebuild_snake(det, last, cfg)
+        if built is None:
+            return None
+        snake, food, obstacles, direction, progress = built
+        if cfg.continuity_union:
+            obstacles = sorted(set(obstacles) | (set(last.snake) - set(snake)))
+            food = [c for c in food if c not in obstacles]
+        state = GameState(width=last.width, height=last.height, snake=snake, food=frozenset(food),
+                          obstacles=frozenset(obstacles), direction=direction, wrap=last.wrap,
+                          confidence=1.0, timestamp=ts)
+        det2 = replace(det, snake=snake, food=tuple(food), obstacles=tuple(obstacles), direction=direction,
+                       head_direction=direction, progress=progress)
+        self.last_detection = det2
+        self._last, self._last_frame, self._last_ts = state, self._frame, ts
+        self._pending = None
+        self._food_hint = set(food)
+        self.continued = getattr(self, "continued", 0) + 1
+        return Observation(state, "ok:continuity", labels_for(det2, last.width, last.height))
+
+
+def rebuild_snake(det: FlowDetection, last: GameState, cfg: IQOSFlowConfig):
+    """Body continuity: the body follows the head's path, so the new snake is the head's new cell(s) plus the
+    previous body (one segment longer when the head reached the previous food). Accepted only when the rings
+    seen in this frame cover the rebuilt body. Returns (snake, food, obstacles, direction, progress) or None."""
+    W, H = last.width, last.height
+    hu, hv = det.head.u, det.head.v
+    h = (int(round(hu)), int(round(hv)))
+    if not (0 <= h[0] < W and 0 <= h[1] < H):
+        return None
+    old = tuple(last.snake)
+    h0 = old[0]
+
+    def gap(a, b):
+        dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+        if cfg.continuity_wrap:
+            dx, dy = min(dx, W - dx), min(dy, H - dy)
+        return dx + dy
+
+    dist = gap(h, h0)
+    new_cells: list[Cell] = []
+    if dist == 0:
+        new_cells = []
+    elif dist == 1:
+        new_cells = [h]
+    elif dist == 2:
+        dx, dy = last.direction.delta if last.direction is not None else (0, 0)
+        wrapc = (lambda c: (c[0] % W, c[1] % H)) if cfg.continuity_wrap else (lambda c: c)
+        straight = wrapc((h0[0] + dx, h0[1] + dy))
+        mids = [m for m in (wrapc(c) for c in ((h0[0] + 1, h0[1]), (h0[0] - 1, h0[1]), (h0[0], h0[1] + 1),
+                                               (h0[0], h0[1] - 1)))
+                if 0 <= m[0] < W and 0 <= m[1] < H and gap(m, h) == 1]
+        if straight in mids:
+            mid = straight
+        elif len(mids) == 1:
+            mid = mids[0]
+        else:
+            return None
+        new_cells = [h, mid]
+    else:
+        return None
+    grow = sum(1 for c in new_cells if c in last.food)
+    keep = len(old) - len(new_cells) + grow
+    body = tuple(new_cells) + old[:max(0, keep)] if new_cells else old
+    if len(set(body)) != len(body):
+        return None
+    rings = det.rings
+
+    def ring_at(c, tol=cfg.continuity_ring_tol):
+        return any(abs(rg.u - c[0]) <= tol and abs(rg.v - c[1]) <= tol for rg in rings)
+
+    check = body[1:-1] if len(body) > 2 else body[1:]
+    if new_cells and abs(h[0] - h0[0]) + abs(h[1] - h0[1]) != dist:
+        check = check[1:]       # crossed an edge: the neck is drawn half off the board
+    if check:
+        covered = sum(1 for c in check if ring_at(c))
+        if covered < cfg.continuity_cover * len(check):
+            return None
+    # rings beyond the rebuilt tail that continue it: growth the previous frame missed
+    used = set(body)
+    leftovers = [rg for rg in rings if not any(abs(rg.u - c[0]) <= 0.45 and abs(rg.v - c[1]) <= 0.45 for c in used)]
+    lo_cells = {}
+    for rg in leftovers:
+        lo_cells.setdefault(_cell(rg), rg)
+    body = list(body)
+    while True:
+        t = body[-1]
+        nxt = [c for c in lo_cells if c not in used and abs(c[0] - t[0]) + abs(c[1] - t[1]) == 1
+               and not _is_upright(lo_cells[c], cfg)]
+        if len(nxt) != 1:
+            break
+        body.append(nxt[0])
+        used.add(nxt[0])
+    food, stray = [], []
+    for c, rg in lo_cells.items():
+        if c in used or not (0 <= c[0] < W and 0 <= c[1] < H):
+            continue
+        if _is_upright(rg, cfg) and math.hypot(rg.u - c[0], rg.v - c[1]) <= cfg.food_off_grid:
+            food.append(c)
+        else:
+            stray.append(c)
+    if cfg.coil_food and food:
+        # v9: in a coil, body rings heading up look like food. A food ring that was not food before and has two or
+        # more ringed/body neighbours is a body ring; while the previous food is still there, nothing else is food.
+        ringed = set(used) | set(lo_cells)
+        still = [c for c in food if c in last.food]
+        fresh = []
+        for c in food:
+            if c in last.food:
+                continue
+            n_occ = sum(1 for d in ((1, 0), (-1, 0), (0, 1), (0, -1)) if (c[0] + d[0], c[1] + d[1]) in ringed)
+            if still or n_occ >= 2:
+                stray.append(c)
+            else:
+                fresh.append(c)
+        food = still + fresh
+    if len(food) > cfg.max_food:
+        keep_f = [c for c in food if c in last.food][:cfg.max_food] or food[:cfg.max_food]
+        stray += [c for c in food if c not in keep_f]
+        food = keep_f
+    items = [tuple(c) for c, _k in (det.items or ())]
+    obstacles = sorted((set(stray) | set(items)) - used)
+    if len(body) > 1:
+        dx, dy = body[0][0] - body[1][0], body[0][1] - body[1][1]
+        if cfg.continuity_wrap:                     # across an edge: -20 -> +1 etc.
+            dx = dx - W if dx > 1 else (dx + W if dx < -1 else dx)
+            dy = dy - H if dy > 1 else (dy + H if dy < -1 else dy)
+        direction = next((d for d in Direction if d.delta == (dx, dy)), last.direction)
+    else:
+        direction = last.direction
+    ddx, ddy = direction.delta if direction is not None else (0, 0)
+    progress = (hu - h[0]) * ddx + (hv - h[1]) * ddy
+    return tuple(body), food, obstacles, direction, float(progress)
 
 
 # --------------------------------------------------------------------------- calibration

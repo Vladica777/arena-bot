@@ -149,6 +149,8 @@ class TimingEffectTests(unittest.TestCase):
 
     def test_wall_turn_is_sent_earlier(self):
         tm = FlowTiming(use_store=False, seed_tick_ms=200, seed_latency_ms=100)
+        tm.AIM_V4 = False                        # the v3 aim (v4 aim: test_flow_v4.py)
+        tm.OPEN_AIM = False  # the centre aim (v7 aim: test_flow_v7.py)
         tm._tick, tm._arrival = 200.0, 10.0
         tm._obs_times.extend([9.88, 9.94, 10.0])
         tm.prepare(10.16)                        # slack 140 ms of 200

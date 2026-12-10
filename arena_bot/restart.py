@@ -120,8 +120,9 @@ def logical_target(button,frame_shape,bounds):
 
 
 class RestartAutomation:
-    def __init__(self,*,enabled=True,reader=None,detector=None,poll_seconds=.5):
-        self.enabled=enabled;self.reader=reader;self.detector=detector
+    def __init__(self,*,enabled=True,reader=None,detector=None,poll_seconds=.5,game=None):
+        # game: "flow" (Snake) also accepts the Snake page's "Începe acum" (heading "Premii zilnice garantate")
+        self.enabled=enabled;self.reader=reader;self.detector=detector;self.game=game;self._detector_kw={}
         self.poll_seconds=poll_seconds;self.gate=RestartGate();self.fast_ready=0
         self.next_scan=-math.inf;self.next_full=-math.inf
         self.prepared=prepare_restart_reader() if reader is None and detector is None else None
@@ -131,6 +132,7 @@ class RestartAutomation:
             from .restart_vision import find_game_button
             from .platform.ocr import default_text_reader
             self.detector=find_game_button
+            self._detector_kw={'game':self.game} if self.game else {}
             if self.reader is None:self.reader=default_text_reader()
         displays=getattr(io,'displays',lambda:[])()
         # Restrict the quick scan to the known game area. Full-screen fallback
@@ -148,7 +150,7 @@ class RestartAutomation:
             if x1>x and y1>y:
                 bounds=(x,y,x1-x,y1-y)
                 frame=io.capture(bounds,native=True)
-                found=self.detector(frame,reader=self.reader,require_context=False)
+                found=self.detector(frame,reader=self.reader,require_context=False,**self._detector_kw)
                 if found is not None:candidates.append(self._target(found,frame,bounds))
         if len(candidates)==1:return candidates[0]
         if len(candidates)>1:return None
@@ -157,7 +159,7 @@ class RestartAutomation:
         for display in displays:
             bounds=tuple(round(v) for v in (display.x,display.y,display.width,display.height))
             frame=io.capture(bounds,native=True)
-            found=self.detector(frame,reader=self.reader,require_context=True)
+            found=self.detector(frame,reader=self.reader,require_context=True,**self._detector_kw)
             if found is not None:candidates.append(self._target(found,frame,bounds))
         return candidates[0] if len(candidates)==1 else None
 

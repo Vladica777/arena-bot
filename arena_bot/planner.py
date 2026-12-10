@@ -92,8 +92,16 @@ def _is_cell(c: object) -> bool:
     )
 
 
-def validate_state(state: GameState, *, require_contiguous: bool = True) -> list[str]:
-    """Return a list of problems; empty means the state is plannable."""
+def _torus_adjacent(a: Cell, b: Cell, w: int, h: int) -> bool:
+    dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
+    return min(dx, w - dx) + min(dy, h - dy) == 1
+
+
+def validate_state(state: GameState, *, require_contiguous: bool = True, wrap_body: bool = False) -> list[str]:
+    """Return a list of problems; empty means the state is plannable.
+
+    ``wrap_body``: body segments may also be adjacent across an edge (a body that crossed the edge under a wrap
+    helmet stays there after the walls are solid again; only the head's moves follow ``state.wrap``)."""
     problems: list[str] = []
     w, h = state.width, state.height
     if not (isinstance(w, int) and isinstance(h, int)) or isinstance(w, bool) or isinstance(h, bool):
@@ -125,13 +133,19 @@ def validate_state(state: GameState, *, require_contiguous: bool = True) -> list
     if require_contiguous and len(snake) > 1:
         grid = _grid_of(state)
         for i, (a, b) in enumerate(zip(snake, snake[1:])):
-            if grid.direction_between(a, b) is None:
+            if grid.direction_between(a, b) is None and not (wrap_body and _torus_adjacent(a, b, w, h)):
                 problems.append(f"snake not contiguous between index {i} {a} and {i + 1} {b}")
                 break
     return problems
 
 
 # --------------------------------------------------------------------------- simulation
+
+# The cell the tail occupies when the head moves is solid (IQOS Flow: live v5 rounds 200749 / 200811 died
+# turning into the tail cell; v3 entered it once in 81 rounds). Off for the generic games; the Flow planner
+# switches it on while it plans (``FlowPlanner.TAIL_SOLID``).
+TAIL_SOLID = False
+
 
 def _advance(grid: _Grid, body: Body, pending: int, food: frozenset, d: Direction,
              growth: int) -> Optional[tuple[Body, int, bool]]:
@@ -144,7 +158,7 @@ def _advance(grid: _Grid, body: Body, pending: int, food: frozenset, d: Directio
         keep, pending = body, pending - 1
     else:
         keep = body[:-1]
-    if head in keep:
+    if head in keep or (TAIL_SOLID and head == body[-1]):
         return None
     return (head,) + keep, pending, ate
 
@@ -231,7 +245,7 @@ def _explore(grid: _Grid, body: Body, pending: int, food: frozenset = frozenset(
                 continue  # no reversing
             i = seg.get(nb)
             if i is not None:
-                if t < n - i + pending + g:
+                if t < n - i + pending + g + (1 if TAIL_SOLID else 0):
                     continue  # still occupied; may be retried from a later layer
                 reached = True
                 if stop_on_body:

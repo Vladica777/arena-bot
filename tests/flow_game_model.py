@@ -17,9 +17,12 @@ Walls are deadly; one food; +1 segment per food.
 """
 from __future__ import annotations
 
+import math
 import random
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+
+import numpy as np
 
 from arena_bot.model import Direction, GameState
 
@@ -42,7 +45,9 @@ class FlowGameModel:
     item_rate: float = 0.0          # chance that eating food spawns a bonus item (live: ~0.45)
     item_kinds: tuple = ("extra10", "extra50", "triple", "shield", "shrink", "speed", "freeze")
     item_life_s: float = 5.5
+    tail_solid: bool = False        # the cell the tail occupies is fatal to enter (IQOS Flow, live v5)
     effect_s: float = 5.0
+    barriers: tuple = ()            # level 2+: static barrier cells (fatal, drawn as walls)
     rng: random.Random = field(init=False)
 
     def __post_init__(self):
@@ -71,7 +76,7 @@ class FlowGameModel:
 
     # ------------------------------------------------------------------ world
     def spawn(self):
-        occ = set(self.body)
+        occ = set(self.body) | set(self.barriers)
         free = [(x, y) for y in range(self.h) for x in range(self.w) if (x, y) not in occ]
         self.food = self.rng.choice(free) if free else None
 
@@ -145,6 +150,9 @@ class FlowGameModel:
                 return
             hx, hy = hx % self.w, hy % self.h
         head = (hx, hy)
+        if head in self.barriers:
+            self.dead = "barrier"
+            return
         if self.item is not None and head == self.item[0] and self.item[1] == "barrier":
             self.dead = "barrier"
             return
@@ -169,7 +177,7 @@ class FlowGameModel:
             keep, self.grow = self.body, self.grow - 1
         else:
             keep = self.body[:-1]
-        if head in keep:
+        if head in keep or (self.tail_solid and head == self.body[-1]):
             self.dead = "self"
             return
         self.body = [head] + list(keep)
@@ -179,7 +187,7 @@ class FlowGameModel:
             self.eaten += 1
             self.spawn()
             if self.item is None and self.rng.random() < self.item_rate:
-                occ = set(self.body) | {self.food}
+                occ = set(self.body) | {self.food} | set(self.barriers)
                 free = [(x, y) for y in range(self.h) for x in range(self.w) if (x, y) not in occ]
                 if free:
                     self.item = (self.rng.choice(free), self.rng.choice(self.item_kinds), t)
@@ -224,7 +232,7 @@ class FlowGameModel:
         items = ()
         if self.item is not None and self.item[2] <= tv:
             items = ((self.item[0], self.item[1]),)
-        obst = frozenset(c for c, _ in items if c not in vis_body)
+        obst = frozenset(c for c, _ in items if c not in vis_body) | frozenset(self.barriers)
         st = GameState(self.w, self.h, tuple(vis_body), frozenset([self.food]) if self.food else frozenset(),
                        obst, d, False, timestamp=t)
         return st, pg, items
@@ -244,7 +252,11 @@ class ModelTracker:
             self.last_detection = None
             return SimpleNamespace(state=None, reason="no board")
         st, pg, items = v
-        self.last_detection = SimpleNamespace(progress=pg, items=items)
+        tv = getattr(self.game, "true_view", None)
+        true = tv[0] if tv is not None else st
+        self.last_detection = SimpleNamespace(progress=pg, items=items,
+                                              rings=[SimpleNamespace(u=float(c[0]), v=float(c[1]))
+                                                     for c in true.snake[1:]])
         return SimpleNamespace(state=st, reason="ok")
 
     def reset(self):
@@ -273,6 +285,185 @@ def run_round(make_controller, game: FlowGameModel, *, seconds=60.0, capture_ms=
     tm = ctrl.timing
     out = {"eaten": game.eaten, "dead": game.dead, "t": round(t, 2), "keys": keys, "stops": stops,
            "score": game.score, "items_taken": list(game.items_taken)}
+    if tm is not None and hasattr(tm, "snapshot"):
+        out.update(tm.snapshot())
+    return out
+
+
+# --------------------------------------------------------------------------- live-calibrated model (v4)
+
+LIVE_ITEM_WEIGHTS = {"extra10": 81, "shrink": 67, "shield": 62, "extra50": 55, "triple": 50, "speed": 47,
+                     "freeze": 46}      # unique sightings in 80 live v3 rounds
+
+
+@dataclass
+class LiveFlowModel(FlowGameModel):
+    """The model above with the effects measured on the live v3 rounds.
+
+    * uplink latency: ``up_ms`` + uniform jitter, plus with probability ``tail_p`` an exponential extra delay
+      of mean ``tail_ms`` (the live key-to-tick latency is spread over ~230 ms and skewed late);
+    * the triple multiplies the score by 3 at once; every pickup gives +1; the helmet lasts 3.3-8.4 s;
+    * item kinds drawn with the live frequencies;
+    * recognition gaps: after a meal the board is not recognised for a while with probability
+      ``blind_eat_p`` (log-normal duration, median ``blind_eat_med_s``), single-frame ``length_drop`` losses
+      with probability ``drop_p`` per capture, and truncated bodies (the rest of the body seen as obstacles)
+      with probability ``trunc_p`` per capture.
+    """
+    tail_p: float = 0.0
+    tail_ms: float = 0.0
+    blind_eat_p: float = 0.0
+    blind_eat_med_s: float = 0.35
+    drop_p: float = 0.0
+    trunc_p: float = 0.0
+    live_items: bool = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.blind_until = -1.0
+        self.vrng = random.Random(self.seed + 101)
+        self.items_spawned, self.items_expired = [], []
+        self.shield_border = None
+        self.true_view = None
+        self.truncated = False
+        if self.live_items:
+            self.item_kinds = tuple(k for k, n in LIVE_ITEM_WEIGHTS.items() for _ in range(n))
+
+    def _client_frame(self, t):
+        n0 = len(self.inbox)
+        super()._client_frame(t)
+        if len(self.inbox) > n0 and self.tail_p > 0 and self.rng.random() < self.tail_p:
+            arr, d = self.inbox[-1]
+            self.inbox[-1] = (arr + self.rng.expovariate(1.0 / self.tail_ms) / 1000.0, d)
+
+    def _server_tick(self, t):
+        before_eaten, before_items = self.eaten, len(self.items_taken)
+        prev_item = self.item
+        super()._server_tick(t)
+        if prev_item is not None and self.item is not prev_item and len(self.items_taken) == before_items:
+            self.items_expired.append(prev_item[1])
+        if self.item is not None and self.item is not prev_item:
+            self.items_spawned.append(self.item[1])
+        if len(self.items_taken) > before_items:
+            got = self.items_taken[-1]
+            if got == "triple":
+                self.effects.pop("triple", None)      # no lasting effect: x3 at once
+                self.score *= 3
+            self.score += 1
+            if got == "shield":
+                self.effects["shield"] = t + self.rng.uniform(3.3, 8.4)
+                # border: grey/dark while on, an ending phase >= 1 s before the end (live: 2.4-4.4 s after
+                # the start)
+                end = self.effects["shield"]
+                self.shield_border = (t, min(end - 1.0, t + self.vrng.uniform(2.4, 4.4)), end)
+        if self.eaten > before_eaten and self.blind_eat_p > 0 and self.vrng.random() < self.blind_eat_p:
+            dur = self.blind_eat_med_s * math.exp(self.vrng.gauss(0.0, 0.8))
+            self.blind_until = max(self.blind_until, t + self.down_ms / 1000.0 + min(dur, 2.0))
+
+    def border_frame(self, t):
+        """A small captured-board stand-in whose border shows the helmet phases like the live board."""
+        rgb = (121, 149, 134)
+        sb = self.shield_border
+        if sb is not None and sb[0] <= t < sb[2]:
+            rgb = (72, 89, 98) if t >= sb[1] else (100, 103, 104)
+        a = np.full((48, 48, 3), 110, np.uint8)
+        a[:8], a[-8:], a[:, :8], a[:, -8:] = rgb, rgb, rgb, rgb
+        return a
+
+    def view(self, t):
+        v = super().view(t)
+        self.true_view, self.truncated = v, False
+        if v is None:
+            return None
+        if t < self.blind_until:
+            return "unexplained_sprite"
+        if self.drop_p > 0 and self.vrng.random() < self.drop_p:
+            return "length_drop"
+        st, pg, items = v
+        if self.trunc_p > 0 and len(st.snake) > 4 and self.vrng.random() < self.trunc_p:
+            k = self.vrng.randint(2, len(st.snake) - 2)
+            st = GameState(st.width, st.height, st.snake[:k], st.food, st.obstacles | frozenset(st.snake[k:]),
+                           st.direction, False, timestamp=st.timestamp)
+            self.truncated = True
+        return st, pg, items
+
+
+class LiveModelTracker(ModelTracker):
+    """Recogniser stand-in. ``continuity`` emulates the body-continuity rebuild: a gap or truncated frame with
+    a previous good frame is recognised in full with probability ``continuity_p`` (live shots: ~0.9)."""
+
+    continuity = False
+    continuity_p = 0.9
+
+    def observe(self, frame, timestamp=None):
+        v = self.game.view(timestamp)
+        if self.continuity and self.game.true_view is not None and (
+                isinstance(v, str) or self.game.truncated):
+            rng = self.__dict__.setdefault("_crng", random.Random(self.game.seed + 202))
+            if getattr(self, "_had_good", False) and rng.random() < self.continuity_p:
+                v = self.game.true_view
+        if not isinstance(v, str):
+            self._had_good = v is not None
+        if isinstance(v, str):
+            self.last_detection = None
+            return SimpleNamespace(state=None, reason=v)
+        if v is None:
+            self.last_detection = None
+            return SimpleNamespace(state=None, reason="no board")
+        st, pg, items = v
+        tv = getattr(self.game, "true_view", None)
+        true = tv[0] if tv is not None else st
+        self.last_detection = SimpleNamespace(progress=pg, items=items,
+                                              rings=[SimpleNamespace(u=float(c[0]), v=float(c[1]))
+                                                     for c in true.snake[1:]])
+        return SimpleNamespace(state=st, reason="ok")
+
+
+def run_round_live(make_controller, game: LiveFlowModel, *, seconds=60.0, capture_ms=68.0, hold=0.07,
+                   capture_jitter_ms=8.0, recover_s=0.35, hud_delay_s=0.5, border_frames=True, level=1):
+    """``run_round`` with the runtime's reaction to a stop (suspend, then a fresh controller whose timing keeps
+    tick/latency but loses the tick phase) and a HUD score reading for the controller."""
+    from copy import deepcopy
+    from arena_bot.dispatch import should_send
+    tracker = LiveModelTracker(game)
+    ctrl = make_controller(tracker)
+    rng = random.Random(game.seed + 7)
+    t, keys, stops, blind_keys = 0.05, 0, 0, 0
+    resume = -1.0
+    scores = []
+    while t < seconds and not game.dead:
+        game.advance(t)
+        if game.dead:
+            break
+        scores.append((t, game.score))
+        hud = [s for ts, s in scores if ts <= t - hud_delay_s]
+        ctrl.flow_hud_hint = {"score": hud[-1] if hud else 0, "level": level}
+        if t < resume:
+            tracker.observe(None, timestamp=t)
+        else:
+            dec = ctrl.process(game.border_frame(t) if border_frames else None, now=t)
+            if dec.stop:
+                stops += 1
+                resume = t + recover_s
+                fresh = make_controller(tracker)
+                fresh.flow_planner = ctrl.flow_planner
+                fresh.timing = deepcopy(ctrl.timing)
+                fresh.timing.reset_tracking()
+                for name in ("flow_item_tracker", "flow_score_est"):
+                    if hasattr(ctrl, name):
+                        setattr(fresh, name, getattr(ctrl, name))
+                ctrl = fresh
+            elif should_send(ctrl, dec):
+                ts = t + 0.003
+                game.press(ts, dec.plan.direction, hold)
+                ctrl.command_sent(dec.plan.direction, now=ts)
+                keys += 1
+                if (dec.reason or "").startswith("Blind"):
+                    blind_keys += 1
+        t += (capture_ms + rng.uniform(-capture_jitter_ms, capture_jitter_ms)) / 1000.0
+    tm = ctrl.timing
+    out = {"eaten": game.eaten, "dead": game.dead, "t": round(t, 2), "keys": keys, "stops": stops,
+           "blind_keys": blind_keys, "score": game.score, "items_taken": list(game.items_taken),
+           "items_spawned": list(game.items_spawned), "items_expired": list(game.items_expired)}
     if tm is not None and hasattr(tm, "snapshot"):
         out.update(tm.snapshot())
     return out

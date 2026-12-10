@@ -137,6 +137,7 @@ def feed_flow_hud(hud: FlowHudReader, io: Any, board_roi, ctrl: Any, now: float 
     try:
         hud.poll(io, board_roi, now)
         hints = hud.hints(now)
+        hints["hud_live"] = bool(hud.reads > 0 and not hud.disabled)     # v10: the reader works (intro guard)
         for c in (ctrl, getattr(ctrl, "active", None), getattr(ctrl, "probe", None)):
             if c is not None and hasattr(c, "flow_planner"):
                 try:

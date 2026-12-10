@@ -607,7 +607,7 @@ class DesktopWorker(QThread):
             restart=None
             if self.profile.engine in ('iqos-flow','iqos-maze'):
                 from .restart import RestartAutomation
-                restart=RestartAutomation(enabled=self.send_keys)
+                restart=RestartAutomation(enabled=self.send_keys,game=self.kind)
             for n in range(3,0,-1):
                 self.publish(None,None,f'Focus {TARGET_NAME} and the game canvas · {n}')
                 if self.cancel.wait(1):

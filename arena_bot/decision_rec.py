@@ -24,7 +24,7 @@ a fresh controller + planner), ``<root>/<UTC yyyymmddThhmmssZ>/``:
                 reversal, key deferred, pause/resume (no recognised board), planner errors, recorder stats
   snaps/<event>_<t>/NNN.png  low-res board snapshots (ring buffer of the last RING_S s at SNAP_HZ, kept in
                 memory; written only around events, plus AFTER_S s of aftermath), index.json = [[i, t], ...]
-Root: ``$ARENA_REC_DIR`` or ``<log dir>/rec`` (macOS ``~/Library/Logs/ArenaBot/rec``, see ``platform.paths``). Old games are pruned so the root stays < MAX_ROOT_MB.
+Root: ``$ARENA_REC_DIR`` or ``<log dir>/rec`` (macOS ``~/Library/Logs/ArenaBot/rec``, see ``platform.paths``). Old games are pruned per game type (MAX_MB_BY_GAME; MAX_ROOT_MB when PER_GAME_PRUNE is off).
 
 Hot path cost: dict building from frozensets only (no numpy except one strided copy per snapshot interval);
 JSON encoding, file IO and PNG encoding run on one background daemon thread.
@@ -61,6 +61,12 @@ FULL_DOTS_EVERY = 100 # full dot list at least every N ticks (diffs in between)
 MAX_GAME_MB = 800     # frames/events stop beyond this
 MAX_SHOTS_MB = 500    # screenshot stream stops beyond this
 MAX_ROOT_MB = 3000
+# v9: separate budgets per game type, so a night of Snake never deletes Maze recordings (and the reverse).
+# Games whose meta.json is missing or names another game share OTHER_MB. Off = the single MAX_ROOT_MB cap.
+PER_GAME_PRUNE = True
+MAX_MB_BY_GAME = {"flow": 1500, "maze": 1500}
+OTHER_MB = 300
+PRUNE_EVERY_GAMES = 20    # the writer thread prunes again after this many new games (and once at start-up)
 STATS_S = 30.0
 
 # Compact frame keys (frames.jsonl):
@@ -199,6 +205,9 @@ class _Writer(threading.Thread):
             self.bytes = 0
             self.shot_bytes = 0
             os.makedirs(self.dir, exist_ok=True)
+            self.games = getattr(self, "games", 0) + 1
+            if PER_GAME_PRUNE and PRUNE_EVERY_GAMES and self.games % PRUNE_EVERY_GAMES == 0:
+                prune_root(os.path.dirname(self.dir), current=self.dir)     # in this background thread
             return
         if self.dir is None:
             return
@@ -961,6 +970,9 @@ class Recorder:
             pass
 
     def _prune(self):
+        if PER_GAME_PRUNE:
+            prune_root(self.root)
+            return
         if not os.path.isdir(self.root):
             return
         games = sorted(d for d in os.listdir(self.root) if os.path.isdir(os.path.join(self.root, d)))
@@ -979,6 +991,52 @@ class Recorder:
             g, s = sizes.pop(0)
             shutil.rmtree(os.path.join(self.root, g), ignore_errors=True)
             total -= s
+
+
+def _game_size(path):
+    tot = 0
+    for dp, _dn, fn in os.walk(path):
+        for f in fn:
+            try:
+                tot += os.path.getsize(os.path.join(dp, f))
+            except OSError:
+                pass
+    return tot
+
+
+def _game_kind(path):
+    try:
+        with open(os.path.join(path, "meta.json")) as fh:
+            g = json.load(fh).get("game")
+    except Exception:
+        return "other"
+    return g if g in MAX_MB_BY_GAME else "other"
+
+
+def prune_root(root, current=None):
+    """Delete the oldest games of each game type beyond its budget. ``current`` (the game being written) is
+    never deleted. Returns the deleted directory names. Never raises."""
+    deleted = []
+    try:
+        if not os.path.isdir(root):
+            return deleted
+        groups = {}
+        for g in sorted(os.listdir(root)):
+            path = os.path.join(root, g)
+            if not os.path.isdir(path) or (current and os.path.abspath(path) == os.path.abspath(current)):
+                continue
+            groups.setdefault(_game_kind(path), []).append((g, _game_size(path)))
+        for kind, games in groups.items():
+            budget = MAX_MB_BY_GAME.get(kind, OTHER_MB) * 1024 * 1024
+            total = sum(s for _g, s in games)
+            while games and total > budget:
+                g, s = games.pop(0)          # names are UTC stamps: oldest first
+                shutil.rmtree(os.path.join(root, g), ignore_errors=True)
+                deleted.append(g)
+                total -= s
+    except Exception:
+        pass
+    return deleted
 
 
 def _build_info():

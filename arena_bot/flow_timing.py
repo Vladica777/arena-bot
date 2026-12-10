@@ -65,11 +65,35 @@ from .timing import InputTiming, _heading, _step_direction, _steps_between
 __all__ = ["FlowTiming", "FlowTimingStore", "default_store_path"]
 
 SEED_TICK_MS = 190.0        # measured live 2026-12-09 (26 rounds, 21x14, level 1): 186-200 ms per cell
+# v8: per-level seed when flow_timing.json has no row for the level yet. Level 2 measured from 16 recorded v6
+# level-2 starts (head position in the shots, straight runs of 7-9 shots): 173-184 ms, median 180 ms.
+LEVEL_SEED_TICK_MS = {1: SEED_TICK_MS, 2: 180.0}
 SEED_LATENCY_MS = 110.0     # key -> snapshot arrival, measured on the acknowledged live turns
 GLIDE_STRAIGHT = 0.75       # visible cell change after the snapshot, in ticks (client glide 1.25 ticks)
 GLIDE_TURN = 0.625          # first cell after a turn (the new axis glides from 0 to 1 over 1.25 ticks)
 LATE_MARGIN_MS = 25.0       # slack below this: the key is planned for the next cell
+# v7: open (non-wall) turns aim at this fraction of a tick of send slack. Live v5, 1015 open turns: late 15-18 %
+# around the old 0.5 aim (send slack 65-125 ms), ~10 % at 95-145 ms, early 2-4 % there. The latency learner
+# still learns from the observed landing tick only.
+OPEN_TARGET = 0.62
+# v10: live v8 landings by send slack: late 6 % at 100-150 ms, 12-18 % at 50-100 ms, at every level. The L3+ tick
+# (164-169 ms) pulled the fractional targets down to ~100 ms slack and late landings to 13 %.
+OPEN_SLACK_MS = 118.0       # = OPEN_TARGET x 190 ms (level 1)
+WALL_SLACK_MS = 142.0       # = WALL_TARGET x 190 ms
+ABS_SLACK_CAP = 0.85        # never aim above this share of the tick (early landings)
+EARLY_TARGET = 0.45         # v9: target when a turn one cell early is fatal (a barrier or wall beside the path)
 WALL_TARGET = 0.75          # send-slack target (fraction of a tick) when the cell after the turn is fatal
+# v4 aim, from 2597 live v3 turns: the real key-to-tick latency is spread over ~230 ms around the learned value
+# and skewed late. Late landings by send slack: 47 % at 25-50 ms, 19 % at 100-125 ms, 9 % at 125-150 ms,
+# 2 % at 150-175 ms (early 7 %). v3 aimed at half a tick (~95 ms) and landed 35 % of its turns late.
+SAFE_MARGIN_FRAC = 0.32    # live v3: 47 % of keys sent with 25-50 ms slack landed late, 27 % at 50-75 ms
+AIM_TARGET = 0.82           # initial send-slack target (fraction of a tick); adapted per landing
+AIM_MIN, AIM_MAX = 0.5, 0.9
+AIM_LATE_STEP = 0.06        # a late landing moves the target this much earlier ...
+AIM_EARLY_STEP = 0.03       # ... an early one this much later: balance at early = 2 x late
+AIM_MARGIN_GAP = 0.3        # slack below (target - this) of a tick: plan the key for the next cell
+AIM_WALL_EXTRA = 0.08       # extra target when going straight past the turn cell is fatal
+AIM_EARLY_LESS = 0.15       # v9: smaller target when turning one cell early is fatal (a barrier or wall beside)
 MIN_TICK_MS, MAX_TICK_MS = 60.0, 600.0
 
 
@@ -130,9 +154,23 @@ class FlowTimingStore:
 
 class FlowTiming(InputTiming):
     """Drop-in for ``InputTiming`` in the Snake controller (same contract, plus lead and chain)."""
+    LEVEL_RESEED = True     # v8: a new level re-seeds the tick (stored row of the level, else LEVEL_SEED_TICK_MS)
 
     WINDOW = 9
     SAVE_INTERVAL_S = 3.0
+    # Adaptive late aim. Off: aiming late in the window biases the latency learner upward (a hit only says
+    # the latency lies in a one-tick window around where the key was aimed), which made it worse in the
+    # live-calibrated simulator. Kept for experiments.
+    AIM_V4 = False
+    # Two more aim experiments, off: both lowered the score in the live-calibrated simulator (whose latency
+    # model does not yet reproduce the live late rate, so they deserve a live A/B).
+    ABS_SLACK = True        # v10: aim at least the level-1 slack (ms) when the tick is faster (L3+: 164-169 ms)
+    OPEN_AIM = True         # v7: open turns aim at OPEN_TARGET instead of the middle of the tick
+    SAFE_MARGIN = False     # a key with less than SAFE_MARGIN_FRAC of a tick of slack is planned a cell later
+    PHASE_WAIT = False      # with the tick phase unknown, hold a non-urgent turn until the next cell change
+    CHAIN_ADAPT = True      # v4: stop chaining turns once most chained turns land late (live v3: 61 % late)
+    CHAIN_MIN_SAMPLES = 5
+    CHAIN_MAX_LATE = 0.4
 
     def __init__(self, initial_delay_ms: float = 0, *, seed_tick_ms: float = SEED_TICK_MS,
                  seed_latency_ms: float = SEED_LATENCY_MS, store: Optional[FlowTimingStore] = None,
@@ -171,9 +209,13 @@ class FlowTiming(InputTiming):
         self.lost_turns = 0
         self.chains = 0
         self.hits = self.early = self.late = 0
+        self.chain_hits = self.chain_late = 0
+        self._landing_chained = False
+        self.aim = AIM_TARGET
         self._dirty = False
         self._last_save = -1e9
         self._seeded_from: Optional[str] = None
+        self.level_changes = 0
 
     def reset_tracking(self) -> None:
         super().reset_tracking()
@@ -184,15 +226,29 @@ class FlowTiming(InputTiming):
 
     def set_board(self, width: int, height: int, level: Optional[int] = None) -> None:
         """Select the stored calibration for this board size/level (seeds tick and latency once)."""
+        old_level = self.level
         if level is not None:
             self.level = int(level)
         key = f"{int(width)}x{int(height)}:L{self.level}"
         if key == self.board_key:
             return
         self.flush()
+        new_level = self.board_key is not None and self.level > old_level
         self.board_key = key
         row = self.store.load(key) if self.store is not None else {}
         tick, lat = row.get("tick_ms"), row.get("latency_ms")
+        if new_level and self.LEVEL_RESEED:
+            # The next level runs at its own speed: drop the tick learned on the previous level (the latency is
+            # the input pipeline and stays) and start from this level's stored row, else its default seed.
+            self._tick = None
+            self._arr_samples.clear()
+            self._obs_times.clear()
+            self._arrival = self._prev_arrival = None
+            self._chain = None
+            self._planned = self._planned_k = None
+            if self.level in LEVEL_SEED_TICK_MS:
+                self.seed_tick_ms = float(LEVEL_SEED_TICK_MS[self.level])
+            self.level_changes += 1
         if isinstance(tick, (int, float)) and MIN_TICK_MS <= tick <= MAX_TICK_MS:
             self.seed_tick_ms = float(tick)
         if isinstance(lat, (int, float)) and 0 <= lat <= 400:
@@ -326,6 +382,15 @@ class FlowTiming(InputTiming):
                     self.early += 1
                 else:
                     self.late += 1
+        if not self._landing_chained and res in ("late", "early"):
+            step = AIM_LATE_STEP if res == "late" else -AIM_EARLY_STEP
+            self.aim = max(AIM_MIN, min(AIM_MAX, self.aim + step))
+        if self._landing_chained and res in ("hit", "late", "early"):
+            if res == "hit":
+                self.chain_hits += 1
+            else:
+                self.chain_late += 1
+        self._landing_chained = False
         row = {"dir": d.value if hasattr(d, "value") else str(d),
                "planned": list(planned) if planned else None,
                "actual": list(turn_cell) if turn_cell else None, "result": res,
@@ -358,6 +423,7 @@ class FlowTiming(InputTiming):
         self._pending_dir, self._pending_time, self._pending_head = d2, t2, state.snake[0]
         self._planned = self._chained_planned or state.snake[0]
         self._planned_k = 0
+        self._landing_chained = True
         self._chained_planned = None
 
     # ------------------------------------------------------------ item effects
@@ -375,6 +441,11 @@ class FlowTiming(InputTiming):
         self._frozen_until = now + duration_s
         self.clear_pending()
         self._chain = None
+        self._arrival = self._prev_arrival = None
+
+    def end_freeze(self, now: float) -> None:
+        """The snake moved: the freeze is over (phase unknown until the next cell change)."""
+        self._frozen_until = -1.0
         self._arrival = self._prev_arrival = None
 
     def frozen(self, now: float) -> bool:
@@ -408,7 +479,13 @@ class FlowTiming(InputTiming):
         a0 = self._arrival
         j = max(1, math.ceil((now + L - a0) / T - 1e-9))
         slack = a0 + j * T - (now + L)
-        if slack * 1000.0 < LATE_MARGIN_MS:
+        if self.AIM_V4:
+            margin = max(LATE_MARGIN_MS, (self.aim - AIM_MARGIN_GAP) * T * 1000.0)
+        elif self.SAFE_MARGIN:
+            margin = max(LATE_MARGIN_MS, SAFE_MARGIN_FRAC * T * 1000.0)
+        else:
+            margin = LATE_MARGIN_MS
+        if slack * 1000.0 < margin:
             j += 1
             slack += T
         self.last_slack_ms = slack * 1000.0
@@ -419,7 +496,7 @@ class FlowTiming(InputTiming):
     def horizon(self) -> int:
         return self.last_horizon
 
-    def should_wait(self, now: float, wall_ahead: bool = False) -> bool:
+    def should_wait(self, now: float, wall_ahead: bool = False, early_fatal: bool = False) -> bool:
         """True if sending one frame later lands on the same cell nearer the middle of its window.
 
         ``wall_ahead``: going straight past the turn cell is fatal, so a late landing kills while an
@@ -427,10 +504,20 @@ class FlowTiming(InputTiming):
         its middle (send earlier)."""
         s = self.last_slack_ms
         if s is None:
-            return False
+            # v4: the phase is unknown (new controller, after a freeze): the next cell change gives it
+            return bool(self.PHASE_WAIT and not wall_ahead and self.last_horizon >= 1)
         T = self.tick_ms or self.seed_tick_ms
         dt = self.frame_ms
-        target = (WALL_TARGET if wall_ahead else 0.5) * T
+        if self.AIM_V4:
+            adj = AIM_WALL_EXTRA if wall_ahead else (-AIM_EARLY_LESS if early_fatal else 0.0)
+            target = max(0.4, min(0.95, self.aim + adj)) * T
+            return s - dt >= LATE_MARGIN_MS and s > target + 0.5 * dt
+        target = (WALL_TARGET if wall_ahead else (OPEN_TARGET if self.OPEN_AIM else 0.5)) * T
+        if self.ABS_SLACK and self.OPEN_AIM:
+            # v10: the input latency spread is in ms, not in ticks; keep the level-1 slack at faster ticks
+            target = max(target, min(ABS_SLACK_CAP * T, (WALL_SLACK_MS if wall_ahead else OPEN_SLACK_MS)))
+        if early_fatal and not wall_ahead:
+            target = EARLY_TARGET * T
         return s - dt >= LATE_MARGIN_MS and s > target + 0.5 * dt
 
     def command_sent(self, direction: Direction, state: GameState, now: float,
@@ -455,8 +542,16 @@ class FlowTiming(InputTiming):
         # The game sends the queued turn when the first is confirmed; it reaches the server in time for
         # the next tick only if the round trip is shorter than a tick.
         T = self.tick_ms or self.seed_tick_ms
+        if self.CHAIN_ADAPT and self.chain_disabled:
+            return False
         return (self._pending_dir is not None and self._chain is None and self._planned is not None
                 and self.latency_ms < T and now - (self._pending_time or now) >= min_gap_s)
+
+    @property
+    def chain_disabled(self) -> bool:
+        """Chained turns measured this round land late too often (the game's round trip exceeds a tick)."""
+        n = self.chain_hits + self.chain_late
+        return n >= self.CHAIN_MIN_SAMPLES and self.chain_late > self.CHAIN_MAX_LATE * n
 
     def chain_forecast(self, state: GameState) -> Optional[GameState]:
         """State one cell after the pending turn's planned cell, heading the pending direction."""
@@ -502,6 +597,7 @@ class FlowTiming(InputTiming):
                 "slack_ms": None if self.last_slack_ms is None else round(self.last_slack_ms, 1),
                 "horizon": self.last_horizon, "hits": self.hits, "early": self.early, "late": self.late,
                 "lost": self.lost_turns, "chains": self.chains, "tick_changes": self.tick_changes,
+                "chain_hits": self.chain_hits, "chain_late": self.chain_late, "aim": round(self.aim, 3),
                 "seeded_from": self._seeded_from}
 
     def _maybe_save(self) -> None:

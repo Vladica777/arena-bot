@@ -71,6 +71,9 @@ def analyse(dirs):
     start_len = []
     planner_ms = []
     modes = Counter()
+    item_ev, item_vis = Counter(), {}
+    level_moves = Counter()        # v8: "1->2" level changes
+    bar_cells = {}                 # v8: level -> barrier cell counts
     games = 0
     for d in dirs:
         frames = _jsonl(d / "frames.jsonl")
@@ -140,6 +143,12 @@ def analyse(dirs):
                 lost_at = None
             elif ev == "hud":
                 hud_rows.append(e)
+            elif ev == "level_change":
+                level_moves[f"{e.get('frm')}->{e.get('to')}"] += 1
+                if e.get("barriers") is not None:
+                    bar_cells.setdefault(str(e.get("to")), []).append(len(e["barriers"]))
+            elif ev == "barriers" and e.get("level") is not None and e.get("cells"):
+                bar_cells.setdefault(str(e["level"]), []).append(len(e["cells"]))
             elif ev in ("new_round", "game_end") and lost_at is not None:
                 restart_gaps.append(round((e.get("t") or lost_at) - lost_at, 2))
         # death classification from the last frames before the board was lost for good
@@ -203,6 +212,9 @@ def analyse(dirs):
         fact("HUD time left at start s (max read)", max(times) if times else None, len(times)),
         fact("HUD score per food", score_per_food, len(scores)),
         fact("HUD levels seen", levels, len(levels)),
+        fact("level changes (from -> to: count)", dict(level_moves), sum(level_moves.values())),
+        fact("barrier cells per level (median)", {k: _med(v) for k, v in sorted(bar_cells.items())},
+             sum(len(v) for v in bar_cells.values())),
         fact("keys sent", keys, keys),
         fact("planner ms (median / max)", [_med(planner_ms), max(planner_ms) if planner_ms else None],
              len(planner_ms)),
@@ -261,6 +273,10 @@ def timing_facts(dirs):
                 tick_changes += 1
             elif ev == "item_seen":
                 items.append(e)
+            elif ev in ("item_kind", "item_taken", "item_expired"):
+                item_ev[(ev, e.get("kind"))] += 1
+                if ev != "item_kind" and e.get("visible_s") is not None:
+                    item_vis.setdefault(e.get("kind"), []).append(e["visible_s"])
 
     def fact(name, value, n):
         return {"fact": name, "value": value, "evidence": n,
