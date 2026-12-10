@@ -228,9 +228,17 @@ class TesseractTextReader:
     install_hint = ("Tesseract: install the tesseract program (Debian/Ubuntu: sudo apt install tesseract-ocr "
                     "tesseract-ocr-ron) and pip install pytesseract")
 
-    def __init__(self, *, module: Any = None, config: str = "--psm 11") -> None:
+    # Tesseract's page layout often drops dark text on a light button inside a dark page (seen on the Snake
+    # intro card: the headings were read, the "Începe acum" pill was not). Light panels (button-like, bounded
+    # light areas) are therefore read again on their own as a single text line.
+    PANELS = True
+    PANEL_CONFIG = "--psm 7"
+    MAX_PANELS = 6
+
+    def __init__(self, *, module: Any = None, config: str = "--psm 11", panels: Optional[bool] = None) -> None:
         self._mod = module
         self.config = config
+        self.panels = self.PANELS if panels is None else bool(panels)
         self._lang: Optional[str] = None
         self._ready = module is not None
         self._lock = threading.Lock()
@@ -282,7 +290,88 @@ class TesseractTextReader:
                                                output_type=self._mod.Output.DICT)
             except Exception as exc:
                 raise failed(f"Tesseract failed: {exc}") from exc
-        return lines_from_tesseract(data, f)
+            lines = lines_from_tesseract(data, 1.0)
+            if self.panels:
+                lines += self._read_panels(img, lines)
+        return [_box(b.text, _scaled(b.rect, f), b.confidence) for b in lines] if f != 1.0 else lines
+
+    def _read_panels(self, img: np.ndarray, lines: list[Any]) -> list[Any]:
+        """Lines read from each light panel that the full-image pass found no text in (``img`` coordinates)."""
+        out: list[Any] = []
+        for (x, y, w, h), contour in _light_panels(img)[: self.MAX_PANELS]:
+            if any(x <= b.rect[0] + b.rect[2] / 2 <= x + w and y <= b.rect[1] + b.rect[3] / 2 <= y + h
+                   for b in lines):
+                continue                                # already read
+            crop, k, (ox, oy) = _panel_crop(img, (x, y, w, h), contour)
+            try:
+                data = self._mod.image_to_data(crop, lang=self.lang(), config=self.PANEL_CONFIG,
+                                               output_type=self._mod.Output.DICT)
+            except Exception:
+                continue
+            for b in lines_from_tesseract(data, k):
+                bx, by, bw, bh = b.rect
+                out.append(_box(b.text, (bx + ox, by + oy, bw, bh), b.confidence))
+        return out
+
+
+_PANEL_LUMA = 150.0       # the restart/start pill: light ...
+_PANEL_CHROMA = 40.0      # ... and achromatic, or the turquoise hover style (G and B well above R)
+
+
+def light_panels(img: np.ndarray) -> list[tuple[int, int, int, int]]:
+    """Bounded, button-shaped light areas (x, y, w, h), largest first. Not touching the image border, at least
+    18 x 50 px, at most a quarter of the image height, aspect 1.8-12, mostly filled once the text holes are
+    closed. Cheap (one threshold and one contour pass)."""
+    return [r for r, _c in _light_panels(img)]
+
+
+def _light_panels(img: np.ndarray) -> list[tuple[tuple[int, int, int, int], Any]]:
+    import cv2
+    f = img.astype(np.int16)
+    r, g, b = f[..., 0], f[..., 1], f[..., 2]
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+    chroma = f.max(axis=2) - f.min(axis=2)
+    mask = (luma >= _PANEL_LUMA) & ((chroma <= _PANEL_CHROMA) | ((g - r >= 25) & (b - r >= 25) & (np.abs(g - b) <= 35)))
+    H, W = mask.shape
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    found = []
+    for c in contours:
+        x, y, w, h = cv2.boundingRect(c)
+        if x <= 0 or y <= 0 or x + w >= W or y + h >= H:
+            continue
+        if h < 18 or w < 50 or h > H / 4 or not (1.8 <= w / h <= 12.0):
+            continue
+        if cv2.contourArea(c) < 0.7 * w * h:
+            continue
+        found.append((w * h, (x, y, w, h), c))
+    found.sort(key=lambda t: -t[0])
+    return [(r, c) for _a, r, c in found]
+
+
+def _panel_crop(img: np.ndarray, rect: tuple[int, int, int, int], contour: Any) -> tuple[np.ndarray, float, tuple[int, int]]:
+    """The panel alone (everything outside its outline painted in its own colour) on a margin of that colour,
+    scaled so it is ~64 px tall (Tesseract's sweet spot). Returns (crop, scale, offset of the unscaled crop in
+    ``img``)."""
+    import cv2
+    x, y, w, h = rect
+    inner = np.ascontiguousarray(img[y:y + h, x:x + w])
+    inside = np.zeros((h, w), np.uint8)
+    cv2.drawContours(inside, [(contour - np.array([x, y])).astype(np.int32)], -1, 1, thickness=cv2.FILLED)
+    inside = cv2.erode(inside, np.ones((3, 3), np.uint8), iterations=max(1, h // 16))   # skip the anti-aliased rim
+    bright = inside.astype(bool) & (inner.astype(np.int16).max(axis=2) >= _PANEL_LUMA)
+    if not bright.any():
+        bright = inside.astype(bool)
+    bg = tuple(int(v) for v in np.median(inner[bright], axis=0)) if bright.any() else (255, 255, 255)
+    inner = inner.copy()
+    inner[~inside.astype(bool)] = bg
+    pad = max(4, h // 3)
+    x0, y0 = x, y
+    crop = cv2.copyMakeBorder(inner, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=bg)
+    k = min(4.0, max(1.0, 64.0 / max(1, h)))
+    if k != 1.0:
+        crop = cv2.resize(crop, (int(round(crop.shape[1] * k)), int(round(crop.shape[0] * k))),
+                          interpolation=cv2.INTER_CUBIC)
+    return np.ascontiguousarray(crop), k, (x0 - pad, y0 - pad)
 
 
 def lines_from_tesseract(data: dict, f: float = 1.0) -> list[Any]:

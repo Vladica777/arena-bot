@@ -194,5 +194,87 @@ class WindowsOcrTest(unittest.TestCase):
         self.assertEqual(reader.engine().tag, "profile")
 
 
+def _card(w=1600, h=1000, pill=(300, 600, 300, 92)):
+    """A dark page with a light rounded pill holding dark 'text' bars."""
+    import cv2
+    img = np.zeros((h, w, 3), np.uint8)
+    img[:] = (40, 52, 56)
+    x, y, pw, ph = pill
+    r = ph // 2
+    cv2.rectangle(img, (x + r, y), (x + pw - r, y + ph - 1), (238, 238, 240), -1)
+    cv2.circle(img, (x + r, y + r), r, (238, 238, 240), -1)
+    cv2.circle(img, (x + pw - r, y + r), r, (238, 238, 240), -1)
+    for k in range(6):                                     # glyph-like dark strokes
+        cv2.rectangle(img, (x + 70 + 28 * k, y + 30), (x + 82 + 28 * k, y + 62), (30, 30, 34), -1)
+    cv2.rectangle(img, (200, 200), (900, 240), (245, 245, 245), -1)   # a light bar touching nothing: too flat
+    return img
+
+
+class FakeTesseract:
+    """``image_to_data``: the page pass returns only a heading; a single-line pass returns the label centred in
+    the crop it was given."""
+
+    class Output:
+        DICT = "dict"
+
+    def __init__(self, page_lines=()):
+        self.page_lines = list(page_lines)
+        self.crops = []
+
+    def get_languages(self, config=""):
+        return ["eng"]
+
+    @staticmethod
+    def _data(words):
+        keys = ("text", "conf", "block_num", "par_num", "line_num", "left", "top", "width", "height")
+        d = {k: [] for k in keys}
+        for i, (text, (x, y, w, h)) in enumerate(words):
+            for k, v in zip(keys, (text, "90", i + 1, 1, 1, x, y, w, h)):
+                d[k].append(v)
+        return d
+
+    def image_to_data(self, img, lang="eng", config="", output_type=None):
+        if "--psm 7" in config:
+            self.crops.append(img)
+            ch, cw = img.shape[:2]
+            return self._data([("Începe acum", (cw * 0.25, ch * 0.4, cw * 0.5, ch * 0.2))])
+        return self._data([("Premii zilnice garantate", (100, 100, 600, 40))] + self.page_lines)
+
+
+class TesseractPanelTest(unittest.TestCase):
+    def test_light_panels_finds_the_pill_only(self):
+        panels = ocr.light_panels(_card())
+        self.assertEqual(len(panels), 1)                      # the flat light bar is not a button
+        for got, want in zip(panels[0], (300, 600, 300, 92)):
+            self.assertLessEqual(abs(got - want), 1)
+
+    def test_panel_text_is_read_and_mapped_back(self):
+        for width in (1600, 4000):                            # 4000: _prepare halves the frame first
+            with self.subTest(width=width):
+                fake = FakeTesseract()
+                reader = ocr.TesseractTextReader(module=fake)
+                boxes = reader.read(_card(w=width))
+                self.assertEqual([b.text for b in boxes], ["Premii zilnice garantate", "Începe acum"])
+                x, y, w, h = boxes[1].rect
+                cx, cy = x + w / 2, y + h / 2
+                self.assertTrue(300 < cx < 600 and 600 < cy < 692, boxes[1].rect)
+                crop = fake.crops[0]
+                self.assertGreater(float(np.median(crop)), 200)       # light panel, dark text
+                self.assertLess(int(crop.min()), 60)
+                self.assertTrue((crop[0, 0] > 200).all() and (crop[-1, -1] > 200).all())   # outside painted over
+
+    def test_panel_already_read_is_skipped(self):
+        fake = FakeTesseract(page_lines=[("Începe acum", (370, 630, 160, 32))])
+        boxes = ocr.TesseractTextReader(module=fake).read(_card())
+        self.assertEqual([b.text for b in boxes], ["Premii zilnice garantate", "Începe acum"])
+        self.assertEqual(fake.crops, [])
+
+    def test_switch_off(self):
+        fake = FakeTesseract()
+        boxes = ocr.TesseractTextReader(module=fake, panels=False).read(_card())
+        self.assertEqual([b.text for b in boxes], ["Premii zilnice garantate"])
+        self.assertEqual(fake.crops, [])
+
+
 if __name__ == "__main__":
     unittest.main()

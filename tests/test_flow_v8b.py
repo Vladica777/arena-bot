@@ -225,6 +225,7 @@ class _RealOcrSnakeCard:
     def test_rendered_snake_card(self):
         rgb = _rendered_snake_card()
         boxes = self.reader().read(rgb)
+        print("ocr", [(b.text, tuple(round(v) for v in b.rect)) for b in boxes])
         fixed = FakeReader(boxes)
         b = find_game_button(rgb, reader=fixed, game="flow")
         self.assertIsNotNone(b, (detect_game_button(rgb, reader=fixed, game="flow"), [x.text for x in boxes]))
