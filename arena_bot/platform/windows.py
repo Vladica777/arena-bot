@@ -195,6 +195,32 @@ def ensure_dpi_awareness(api: Any = None) -> bool:
     return ok
 
 
+_TIMER_DONE = False
+
+
+def ensure_timer_resolution(ms: int = 1) -> bool:
+    """Ask Windows for a ``ms`` timer resolution while the process runs (``timeBeginPeriod``; released at exit).
+
+    The default 15.6 ms resolution stretched every short wait of the worker loop: a 3 ms pacing wait took
+    15.7 ms on the live machine (3.6 ms at 1 ms resolution), ~12 ms of a ~78 ms Maze frame period. Idempotent;
+    False off Windows or when winmm is unavailable."""
+    global _TIMER_DONE
+    if _TIMER_DONE:
+        return True
+    if sys.platform != "win32":
+        return False
+    try:
+        winmm = ctypes.WinDLL("winmm")  # type: ignore[attr-defined]
+        if winmm.timeBeginPeriod(int(ms)) != 0:
+            return False
+        import atexit
+        atexit.register(winmm.timeEndPeriod, int(ms))
+    except Exception:
+        return False
+    _TIMER_DONE = True
+    return True
+
+
 class Win32Api:
     """``ctypes`` bindings used by :class:`WindowsDesktopIO` (Windows only)."""
 
@@ -502,6 +528,7 @@ class WindowsDesktopIO(GuardedDesktopIO):
         if self._api is None:
             api = Win32Api()
             ensure_dpi_awareness(api)
+            ensure_timer_resolution()
             self._api = api
         return self._api
 
