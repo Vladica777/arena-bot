@@ -155,6 +155,8 @@ class GuardedDesktopIO:
     """
 
     platform_name = "generic"
+    #: ``capture(native=True)`` target density when neither ``native_dpr`` nor ``$ARENA_NATIVE_DPR`` is given.
+    DEFAULT_NATIVE_DPR = NATIVE_DPR
     DEFAULT_TARGET = "chrome"
     DEFAULT_FAMILY: tuple[str, ...] = ("chrome",)
     INPUT_HELP = "keyboard/mouse input is not available"
@@ -181,7 +183,8 @@ class GuardedDesktopIO:
         self.target_pid = target_pid
         self.strict_frontmost = strict_frontmost
         self.latch_emergency = latch_emergency
-        self.native_dpr = _env_float("ARENA_NATIVE_DPR", NATIVE_DPR) if native_dpr is None else float(native_dpr)
+        self.native_dpr = (_env_float("ARENA_NATIVE_DPR", self.DEFAULT_NATIVE_DPR) if native_dpr is None
+                           else float(native_dpr))
         self._grabber = grabber
         self._lock = threading.RLock()
         self._held: set[Direction] = set()
