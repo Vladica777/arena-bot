@@ -413,6 +413,13 @@ class V14Config:
     l45_terr_w: float = 80.0
     l45_pocket_w: float = 40.0
     l45_death_floor: float = 0.7
+    # ... LATENCY HORIZON (live Windows, 14 L4 life losses, 10 of them in the first 15 s of the level): a key acts
+    # ~0.4 s = ~2.8 L4 ticks after it is sent, so a worst-case failure first seen at tick h_strict (4) left about one
+    # tick to react, and the escape key arrived after the corridor had closed (trace: 5 s circling one pillar with
+    # 'late risk 12/12 .. 9/12', then 'flee' at 7, 5, 1). On L4/L5 a worst-case failure within l45_h_strict ticks is
+    # never accepted while an alternative exists, and the worst case is checked l45_h_hard ticks ahead.
+    l45_h_strict: int = 7
+    l45_h_hard: int = 14
     # ICON CHASE (live Windows, 9 games: 99 of 211 non-diamond icons expired unpicked, most after the full ~8.3 s
     # life, 10-33 cells away and often with no flame on the board; the single icon slot was blocked ~560 s, while
     # the next spawn may be a goldRush diamond that triples the whole score). The search values an icon only inside
@@ -2275,6 +2282,8 @@ class V14MazePlanner(JunctionMazePlanner):
         hot.terr_w = max(float(cfg.terr_w), float(cfg.l45_terr_w))
         hot.pocket_w = max(float(cfg.pocket_w), float(cfg.l45_pocket_w))
         hot.death_floor = max(float(cfg.death_floor), float(cfg.l45_death_floor))
+        hot.h_strict = max(int(cfg.h_strict), int(cfg.l45_h_strict))
+        hot.h_hard = max(int(cfg.h_hard), int(cfg.l45_h_hard))
         self.v14stats["l45"] = self.v14stats.get("l45", 0) + 1
         return hot
 

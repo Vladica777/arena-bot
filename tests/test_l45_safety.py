@@ -29,6 +29,8 @@ class L45Safety(unittest.TestCase):
             self.assertEqual(hot.terr_w, pl.v14.l45_terr_w)
             self.assertEqual(hot.pocket_w, pl.v14.l45_pocket_w)
             self.assertEqual(hot.death_floor, pl.v14.l45_death_floor)
+            self.assertEqual(hot.h_strict, pl.v14.l45_h_strict)
+            self.assertEqual(hot.h_hard, pl.v14.l45_h_hard)
         # the shared config keeps its own values
         self.assertEqual(pl.v14.terr_w, V14Config.terr_w)
         self.assertEqual(pl.v14.margin_l45, V14Config.margin_l45)
