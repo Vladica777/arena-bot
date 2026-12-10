@@ -33,6 +33,10 @@ have still not been tested on a live game. Maze play is unchanged.
 
 ### Changed
 
+- **New app icon.** A flat mark replaces the robot: one route on a 5 x 5 grid that reads as a
+  snake and as a maze corridor, ending one cell short of a dot. It is used for the macOS app, the
+  Windows executable (with sharp small sizes) and the Linux AppImage. The README banner has a
+  light and a dark version.
 - **Key hold and timing learning.** Each Snake key is still held for 70 ms, and the bot keeps
   learning the game's tick and its own input delay while it plays. Two turns in a row are no
   longer chained when that keeps landing late, the send timing keeps enough slack at the faster
