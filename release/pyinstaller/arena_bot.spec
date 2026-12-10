@@ -62,8 +62,9 @@ for dist in ('numpy', 'opencv-python-headless', 'pillow', 'PySide6-Essentials', 
 
 icon = None
 if WINDOWS:
-    ico = ROOT / 'build' / 'ArenaBot.ico'
+    ico = ROOT / 'assets' / 'ArenaBot.ico'      # rendered by release/make_icons.py
     if not ico.exists():
+        ico = ROOT / 'build' / 'ArenaBot.ico'
         from PIL import Image
         ico.parent.mkdir(parents=True, exist_ok=True)
         Image.open(ROOT / 'assets' / 'icon-256.png').save(

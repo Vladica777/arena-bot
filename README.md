@@ -1,4 +1,9 @@
-<p align="center"><img src="assets/banner.png" alt="Arena Bot" width="720"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
+    <img src="assets/banner-light.png" alt="Arena Bot: plays the maze and snake mini-games for you on macOS, Windows and Linux" width="840">
+  </picture>
+</p>
 
 # Arena Bot
 
@@ -274,7 +279,7 @@ arena_bot/      application package (vision, planners, controller, Qt UI)
 arena_bot/platform/  capture, windows, input, OCR and keep-awake for each OS (macos, windows, linux)
 profiles/       default board calibrations for each game
 tests/          unit tests (no screen access needed; the OS APIs are replaced by fakes)
-assets/         icon sources (SVG), rendered icons and the README banner
+assets/         icon sources (SVG), rendered icons and the README banners
 release/        macOS app bundle build (build_app.sh, make_release.sh), launcher, icon renderer,
                 PyInstaller spec for Windows and Linux (release/pyinstaller/)
 .github/        CI: tests on three OSes, release packages
